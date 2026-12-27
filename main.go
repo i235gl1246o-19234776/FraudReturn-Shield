@@ -2949,18 +2949,21 @@ func apiHandleDecision(w http.ResponseWriter, r *http.Request) {
                 WHERE check_id = $2 AND order_id = $3
             `, req.Decision, req.CheckID, req.OrderID)
 		} else {
+			level, class, recommendation := getRiskLevel(float32(req.RiskScore))
 			_, err = db.Exec(`
                 INSERT INTO check_history 
-                (order_id, client_id, order_amount, risk_score, decision, checked_at)
-                VALUES ($1, $2, $3, $4, $5, NOW())
-            `, req.OrderID, req.ClientID, req.OrderAmount, req.RiskScore, req.Decision)
+                (order_id, client_id, order_amount, risk_score, risk_level, risk_class, recommendation, decision, checked_at, decided_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+            `, req.OrderID, req.ClientID, req.OrderAmount, req.RiskScore, level, class, recommendation, req.Decision)
 		}
 
 		if err != nil {
 			log.Printf("⚠️ Ошибка сохранения решения: %v", err)
-		} else {
-			log.Printf("✅ Решение сохранено в БД")
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Не удалось сохранить решение"})
+			return
 		}
+		log.Printf("✅ Решение сохранено в БД")
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{

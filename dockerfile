@@ -88,8 +88,9 @@ COPY --chown=appuser:appuser \
 COPY --chown=appuser:appuser \
     templates/ ./templates/
 
-# Права на исполнение
-RUN chmod +x ./bin/main ./entrypoint.sh ./seed_data.py && \
+# Права на исполнение + защита от CRLF (Windows-checkout)
+RUN sed -i 's/\r$//' ./entrypoint.sh && \
+    chmod +x ./bin/main ./entrypoint.sh ./seed_data.py && \
     find ./test -name "*.py" -exec chmod +x {} \; 2>/dev/null || true
 
 USER appuser
