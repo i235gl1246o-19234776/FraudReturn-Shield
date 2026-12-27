@@ -56,6 +56,7 @@ INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
 CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:8083,http://127.0.0.1:8083').split(',') if o.strip()]
 #whitelist моделей: загрузка произвольных путей запрещена (pickle = риск RCE)
 ALLOWED_MODEL_FILES = {
+    'fraud_model_v5.onnx', 'fraud_model_v5.cbm',
     'fraud_model_v4_27patterns.onnx', 'fraud_model_v4_27patterns.cbm',
     'Bert.onnx', 'model.onnx',
 }
@@ -212,6 +213,7 @@ class FraudV4PredictionResponse(BaseModel):
     combined_score: Optional[float] = None
     decision: Optional[str] = None
     top_features: Optional[List[Dict[str, Any]]] = None
+    model_version: Optional[str] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
 
@@ -276,10 +278,10 @@ def load_fraud_model(model_path: str, use_v4: bool = True) -> Dict[str, Any]:
                     return load_fraud_model_legacy(model_path.replace('.onnx', '.cbm'))
         except Exception:
             pass
-        base_dir = os.path.dirname(model_path) or 'models'
-        metadata_path = os.path.join(base_dir, 'metadata_v4_27patterns.json')
-        anomaly_scaler_path = os.path.join(base_dir, 'scaler_v4.pkl')
-        anomaly_model_path = os.path.join(base_dir, 'anomaly_model_v4.pkl')
+        base_dir = os.path.dirname(model_path) or 'models/v5'
+        metadata_path = os.path.join(base_dir, 'metadata_v5.json')
+        anomaly_scaler_path = os.path.join(base_dir, 'scaler_v5.pkl')
+        anomaly_model_path = os.path.join(base_dir, 'anomaly_model_v5.pkl')
         return load_fraud_model_v4(
             onnx_path=model_path,
             metadata_path=metadata_path,
@@ -675,10 +677,10 @@ async def chat_query_async(message: str, qa_path: Optional[str] = None, model_pa
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log("[INFO] Starting FraudReturn Shield API...")
-    onnx_path = "models/fraud_model_v4_27patterns.onnx"
-    metadata_path = "models/metadata_v4_27patterns.json"
-    anomaly_scaler_path = "models/scaler_v4.pkl"
-    anomaly_model_path = "models/anomaly_model_v4.pkl"
+    onnx_path = "models/v5/fraud_model_v5.onnx"
+    metadata_path = "models/v5/metadata_v5.json"
+    anomaly_scaler_path = "models/v5/scaler_v5.pkl"
+    anomaly_model_path = "models/v5/anomaly_model_v5.pkl"
     if os.path.exists(onnx_path) and os.path.exists(metadata_path) and \
        os.path.exists(anomaly_scaler_path) and os.path.exists(anomaly_model_path):
         _log(f"[INFO] Auto-loading Fraud v4 model: {onnx_path}")
@@ -752,6 +754,7 @@ async def api_predict_fraud_payload(request: FraudPayloadRequest):
                 combined_score=result.get('combined_score'),
                 decision=result.get('decision'),
                 top_features=result.get('top_features', []),
+                model_version=result.get('model_version'),
                 timestamp=result.get('timestamp')
             )
         else:
@@ -955,6 +958,7 @@ async def api_predict_fraud_v4(request: FraudV4PredictionRequest):
                 combined_score=result.get('combined_score'),
                 decision=result.get('decision'),
                 top_features=result.get('top_features', []),
+                model_version=result.get('model_version'),
                 timestamp=result.get('timestamp')
             )
         else:

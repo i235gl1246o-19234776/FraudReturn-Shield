@@ -33,6 +33,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # Копируем приложение
 COPY api.py onnx_pipeline_3_.py seed_data.py ./
+COPY fraudcore/ ./fraudcore/
 COPY models/ ./models/
 COPY test/ ./test/
 COPY other/ ./other/
@@ -78,6 +79,8 @@ COPY --from=python-builder --chown=appuser:appuser \
 COPY --chown=appuser:appuser \
     api.py onnx_pipeline_3_.py seed_data.py entrypoint.sh ./
 COPY --chown=appuser:appuser \
+    fraudcore/ ./fraudcore/
+COPY --chown=appuser:appuser \
     models/ ./models/
 COPY --chown=appuser:appuser \
     test/ ./test/
@@ -105,7 +108,7 @@ ENV PORT=:8083 \
     DB_USER=postgres \
     DB_PASSWORD=postgres \
     DB_NAME=fraudreturn \
-    MODEL_PATH=./models/fraud_model_v4_27patterns.onnx \
+    MODEL_PATH=./models/v5/fraud_model_v5.onnx \
     PYTHONPATH=/app \
     START_ML_SERVICE=false
 

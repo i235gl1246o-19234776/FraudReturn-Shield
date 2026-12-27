@@ -1,5 +1,9 @@
 # FraudReturn Shield — код-ревью и точки роста
 
+> **Статус (2026-12-28):** Этап 0 выполнен (ML-путь оживлён, безопасность закрыта, тесты есть).
+> Этапы 1–2 выполнены: честный генератор `datagen/`, единый `fraudcore/`, модель v5 с честными
+> метриками (`docs/MODEL_V5.md`, PR-AUC 0.987 out-of-time). Далее: Этап 3 (калибровка/политика решений).
+
 Дата: 2026-12-28. Проанализированы: `main.go` (~3300 строк), `api.py`, `onnx_pipeline_3_.py`,
 `models/modelv4.1.py`, `seed_data.py`, `test/feature_encoder.py`, `dockerfile`, `docker-compose.yml`,
 `models/metadata_v4_27patterns.json`, схема БД.
