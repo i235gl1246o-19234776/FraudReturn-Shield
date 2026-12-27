@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
@@ -7,11 +8,11 @@ import psycopg2
 from psycopg2.extras import execute_values
 
 conn_params = {
-    'host': 'localhost',
-    'port': 5432,
-    'database': 'fraud_return_db',
-    'user': 'postgres',
-    'password': 'OmegaBloody13'
+    'host': os.getenv('DB_HOST', 'localhost'),
+    'port': int(os.getenv('DB_PORT', '5432')),
+    'database': os.getenv('DB_NAME', 'fraudreturn'),
+    'user': os.getenv('DB_USER', 'postgres'),
+    'password': os.getenv('DB_PASSWORD', 'postgres')
 }
 
 categories = ['Electronics', 'Clothing', 'Home', 'Books', 'Toys']

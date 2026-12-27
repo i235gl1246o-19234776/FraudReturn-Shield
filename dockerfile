@@ -105,7 +105,8 @@ ENV PORT=:8083 \
     DB_PASSWORD=postgres \
     DB_NAME=fraudreturn \
     MODEL_PATH=./models/fraud_model_v4_27patterns.onnx \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    START_ML_SERVICE=false
 
 # Healthcheck: проверяем основной сервис (Go), ML-сервис проверяется косвенно
 HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \

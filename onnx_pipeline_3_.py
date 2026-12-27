@@ -1,7 +1,7 @@
 #импорт стандартных и сторонних библиотек для работы с данными, ml и бд
 import pandas as pd
 import numpy as np
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Dict, List
 import joblib
 import warnings
@@ -19,13 +19,13 @@ except ImportError:
 
 warnings.filterwarnings('ignore', message='.*pandas only supports SQLAlchemy connectable.*', category=UserWarning)
 
-#параметры подключения к postgresql и пути к артефактам модели
+#параметры подключения к postgresql из переменных окружения (единый конфиг для Go/Python/seed)
 conn_params = {
-    'host': 'localhost',  
-    'port': 5432,  
-    'database': 'fraud_return_db',  
-    'user': 'postgres',  
-    'password': 'OmegaBloody13'  
+    'host': os.getenv('DB_HOST', 'localhost'),
+    'port': int(os.getenv('DB_PORT', '5432')),
+    'database': os.getenv('DB_NAME', 'fraudreturn'),
+    'user': os.getenv('DB_USER', 'postgres'),
+    'password': os.getenv('DB_PASSWORD', 'postgres')
 }
 
 MODEL_DIR = "models/"
@@ -74,16 +74,16 @@ def get_transaction_features(return_id: int) -> pd.DataFrame:
     return df
 
 def get_client_history(client_id: int, days_back: int = 90) -> pd.DataFrame:
-    query = f"""
+    query = """
     SELECT o.order_id, o.order_timestamp, o.order_amount,
            r.return_id, r.created_at as return_date
     FROM orders o
     LEFT JOIN returns r ON o.order_id = r.order_id
-    WHERE o.client_id = %s AND o.order_timestamp >= NOW() - INTERVAL '{days_back} days'
+    WHERE o.client_id = %s AND o.order_timestamp >= NOW() - make_interval(days => %s)
     ORDER BY o.order_timestamp DESC
     """
     with get_db_connection() as conn:
-        return pd.read_sql_query(query, conn, params=(client_id,))
+        return pd.read_sql_query(query, conn, params=(client_id, int(days_back)))
 
 def get_ip_device_stats(client_id: int) -> Dict:
     query = """
@@ -208,7 +208,7 @@ class OnnxFraudService:
 
         self._load_models()
         self.feature_engineer = ProductionFeatureEngineer()
-        print("✅ OnnxFraudService initialized")
+        print("[OK] OnnxFraudService initialized")
 
     #загрузка метаданных, енкодера, скалера, модели аномалий и catboost с проверкой существования файлов
     def _load_models(self):
@@ -299,7 +299,7 @@ class OnnxFraudService:
                 for feat, val in top_5
             ]
         except Exception as e:
-            print(f"⚠️ Объяснение пропущено: {e}")
+            print(f"[WARN] Объяснение пропущено: {e}")
 
         if self.numeric_columns and all(col in X_df.columns for col in self.numeric_columns):
             X_scaled = self.scaler.transform(X_df[self.numeric_columns])
@@ -397,7 +397,7 @@ class OnnxFraudService:
             return_ids = [int(row['return_id']) for _, row in df.iterrows()]
 
         if not return_ids:
-            print("⚠️ Нет возвратов для обработки")
+            print("[WARN] Нет возвратов для обработки")
             return []
 
         results, total = [], len(return_ids)

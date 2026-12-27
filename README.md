@@ -4,9 +4,30 @@
 1. git clone https://github.com/i235gl1246o-19234776/FraudReturn-Shield
 2. cd <папка с проектом>
 3. docker compose up -d --build
-4. Сайт запуститься на http://localhost:8083
-логин: admin
-пароль: admin123
+4. Сайт запустится на http://localhost:8083
+   логин: admin
+   пароль: admin123 (демо; задаётся через `ADMIN_PASSWORD`)
+
+### Переменные окружения (безопасность)
+Перед запуском вне локального демо задайте секреты (через `.env` рядом с docker-compose.yml):
+```
+SESSION_SECRET=<случайная строка>      # подпись сессионных кук
+INTERNAL_API_TOKEN=<случайная строка>  # токен Go ↔ FastAPI
+ADMIN_PASSWORD=<пароль админа>
+DB_PASSWORD=<пароль БД>
+```
+ML-порт 8000 наружу не публикуется: доступ к FastAPI только через Go с internal-токеном.
+
+### Локальная разработка и тесты
+```
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt pytest   # Windows: .venv\Scripts\pip
+pytest tests/ -v                                    # смоук-тесты ML-пайплайна
+```
+Обучение модели: `models/modelv4.1.py` (зависимости: `requirements-train.txt`).
+
+> ⚠️ Текущие метрики качества получены на синтетических данных. План развития и найденные
+> проблемы: [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
 
 ## О проекте
 

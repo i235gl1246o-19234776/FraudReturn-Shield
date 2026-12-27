@@ -30,13 +30,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Конфигурация БД
+# Конфигурация БД (из переменных окружения)
+import os
 DB_CONFIG = {
-    "dbname": "fraud_return_db",
-    "user": "postgres",
-    "password": "OmegaBloody13",
-    "host": "localhost",
-    "port": 5432
+    "dbname": os.getenv("DB_NAME", "fraudreturn"),
+    "user": os.getenv("DB_USER", "postgres"),
+    "password": os.getenv("DB_PASSWORD", "postgres"),
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": int(os.getenv("DB_PORT", "5432"))
 }
 
 CATEGORIES = ["Электроника", "Одежда", "Косметика", "Книги", "Спорттовары", "Дом и сад", "Автозапчасти",
