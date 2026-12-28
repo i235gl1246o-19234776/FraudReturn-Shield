@@ -11,7 +11,11 @@ import psycopg2
 import os
 from contextlib import contextmanager
 
-from fraudcore.features import build_features, NUMERIC_FEATURES, CATEGORICAL_FEATURES
+from fraudcore.features import (
+    build_features, NUMERIC_FEATURES, GRAPH_FEATURES, ALL_NUMERIC_FEATURES, CATEGORICAL_FEATURES,
+)
+from fraudcore.graph import build_snapshot_graph, GRAPH_DEFAULTS
+from fraudcore.policy import decide, rule_veto, risk_level, cost_threshold
 
 try:
     from test.feature_encoder import OneHotFeatureEncoder
@@ -30,12 +34,12 @@ conn_params = {
     'password': os.getenv('DB_PASSWORD', 'postgres')
 }
 
-MODEL_DIR = os.getenv('MODEL_DIR', 'models/v5')
-METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v5.json")
-ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v5.pkl")
-ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v5.pkl")
-OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v5.pkl")
-CBM_PATH = os.path.join(MODEL_DIR, "fraud_model_v5.cbm")
+MODEL_DIR = os.getenv('MODEL_DIR', 'models/v6')
+METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v6.json")
+ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v6.pkl")
+ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v6.pkl")
+OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v6.pkl")
+CBM_PATH = os.path.join(MODEL_DIR, "catboost_v6.cbm")
 
 
 @contextmanager
@@ -70,6 +74,29 @@ def get_transaction_features(return_id: int) -> pd.DataFrame:
     if df.empty:
         raise ValueError(f"Return ID {return_id} not found")
     return df
+
+
+def get_graph_features(client_id: int, as_of: datetime) -> Dict:
+    """Граф мошенничества на момент as_of (та же логика, что в обучении: fraudcore.graph)."""
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT client_id, phone_hash FROM clients WHERE created_at <= %s", (as_of,))
+            clients = cur.fetchall()
+            cur.execute(
+                "SELECT client_id, device_id, ip_address FROM client_sessions "
+                "WHERE login_timestamp <= %s", (as_of,))
+            sessions = cur.fetchall()
+            cur.execute(
+                "SELECT DISTINCT client_id FROM returns "
+                "WHERE label = 'confirmed_fraud' AND labeled_at <= %s", (as_of,))
+            confirmed = [r[0] for r in cur.fetchall()]
+            cur.close()
+        g = build_snapshot_graph(clients, sessions, confirmed)
+        return g.features_for(client_id)
+    except Exception as e:
+        print(f"[WARN] graph features unavailable: {e}")
+        return dict(GRAPH_DEFAULTS)
 
 
 def get_point_in_time_aggregates(client_id: int, as_of: datetime, phone_hash: str = None) -> Dict:
@@ -231,7 +258,7 @@ class ProductionFeatureEngineer:
         return build_features(raw, agg)
 
     def get_feature_columns(self) -> List[str]:
-        return NUMERIC_FEATURES + CATEGORICAL_FEATURES
+        return ALL_NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 
 class OnnxFraudService:
@@ -239,68 +266,109 @@ class OnnxFraudService:
         global MODEL_DIR, METADATA_PATH, ANOMALY_SCALER_PATH, ANOMALY_MODEL_PATH, OHE_ENCODER_PATH, CBM_PATH
         if model_dir:
             MODEL_DIR = model_dir
-        METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v5.json")
-        ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v5.pkl")
-        ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v5.pkl")
-        OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v5.pkl")
-        CBM_PATH = os.path.join(MODEL_DIR, "fraud_model_v5.cbm")
+        METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v6.json")
+        ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v6.pkl")
+        ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v6.pkl")
+        OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v6.pkl")
+        CBM_PATH = os.path.join(MODEL_DIR, "catboost_v6.cbm")
         self._load_models()
         self.feature_engineer = ProductionFeatureEngineer()
-        print("[OK] OnnxFraudService initialized (v5, fraudcore)")
+        print(f"[OK] OnnxFraudService initialized (v6, champion={self.champion})")
 
     def _load_models(self):
         required = {
             'metadata': METADATA_PATH, 'encoder': OHE_ENCODER_PATH,
             'scaler': ANOMALY_SCALER_PATH, 'anomaly_model': ANOMALY_MODEL_PATH,
-            'pattern_model': CBM_PATH,
+            'catboost': CBM_PATH,
         }
         missing = [name for name, path in required.items() if not os.path.exists(path)]
         if missing:
             raise FileNotFoundError(
                 f"Отсутствуют файлы моделей: {', '.join(missing)}\n"
-                f"Обучите модель: python -m training.train_v5 (MODEL_DIR='{MODEL_DIR}')"
+                f"Обучите модель: python -m training.train_v6 (MODEL_DIR='{MODEL_DIR}')"
             )
         print(f"Загрузка моделей из {MODEL_DIR}...")
         with open(METADATA_PATH, 'r', encoding='utf-8') as f:
             self.metadata = json.load(f)
+        self.champion = self.metadata.get('champion', 'catboost_graph')
+        self.ensemble_weights = self.metadata.get('ensemble_weights', {})
         self.feature_columns = self.metadata.get('feature_columns', [])
-        self.numeric_columns = self.metadata.get('numeric_columns', NUMERIC_FEATURES)
-        self.threshold = self.metadata.get('optimal_threshold', 0.5)
+        self.numeric_columns = self.metadata.get('numeric_columns', ALL_NUMERIC_FEATURES)
+        self.base_columns = [c for c in self.feature_columns
+                             if c not in set(self.metadata.get('graph_features', GRAPH_FEATURES))]
+        self.threshold = self.metadata.get('optimal_threshold', cost_threshold())
+        self.review_band_ratio = self.metadata.get('review_band_ratio', 0.5)
         self.anomaly_threshold = self.metadata.get('anomaly_threshold', -0.1)
-        print(f"   metadata: {len(self.feature_columns)} признаков, порог {self.threshold:.2f}")
+        print(f"   metadata: {len(self.feature_columns)} признаков, "
+              f"графовых {len(self.metadata.get('graph_features', []))}, порог {self.threshold:.3f}")
 
         self.encoder = OneHotFeatureEncoder.load(OHE_ENCODER_PATH)
         self.scaler = joblib.load(ANOMALY_SCALER_PATH)
         self.iforest = joblib.load(ANOMALY_MODEL_PATH)
+
         from catboost import CatBoostClassifier
         self.pattern_model = CatBoostClassifier()
         self.pattern_model.load_model(CBM_PATH)
         print(f"   catboost: {self.pattern_model.tree_count_} деревьев")
+
+        #дополнительные члены ансамбля (нейросеть MLP и логистическая регрессия)
+        self.extra_models = {}
+        models_meta = self.metadata.get('models', {})
+        for name in ('mlp', 'logreg'):
+            path = os.path.join(MODEL_DIR, models_meta.get(name, {}).get('file', f'{name}_v6.pkl'))
+            if os.path.exists(path):
+                self.extra_models[name] = joblib.load(path)
+        cal_path = os.path.join(MODEL_DIR, 'calibrators_v6.pkl')
+        self.calibrators = joblib.load(cal_path) if os.path.exists(cal_path) else {}
+        ens_cal_path = os.path.join(MODEL_DIR, 'calibrator_ensemble_v6.pkl')
+        self.ensemble_calibrator = joblib.load(ens_cal_path) if os.path.exists(ens_cal_path) else None
         print("Все модели загружены успешно")
 
-    def _calculate_rule_score(self, features: Dict) -> float:
-        score = 0.0
-        if features.get('account_age_days', 365) < 7: score += 0.15
-        if features.get('order_amount', 0) > 30000: score += 0.10
-        if features.get('missing_components', 0) == 1: score += 0.20
-        if features.get('device_is_emulator', 0) == 1: score += 0.12
-        if features.get('refund_velocity_30d', 0) >= 3: score += 0.15
-        if features.get('accounts_per_ip', 1) >= 3: score += 0.15
-        return min(score, 1.0)
+    def _apply_calibrator(self, name: str, proba: float) -> float:
+        cal = self.calibrators.get(name)
+        if cal is None:
+            return float(np.clip(proba, 0.0, 1.0))
+        return float(np.clip(cal.predict([proba])[0], 0.0, 1.0))
+
+    def _member_probabilities(self, X_df: pd.DataFrame) -> Dict[str, float]:
+        """Калиброванные вероятности членов ансамбля."""
+        out = {}
+        cat_cols = self.base_columns if self.champion == 'catboost_base' else self.feature_columns
+        out['catboost'] = self._apply_calibrator('catboost', float(self.pattern_model.predict_proba(X_df[cat_cols])[0][1]))
+        for name, model in self.extra_models.items():
+            try:
+                out[name] = self._apply_calibrator(name, float(model.predict_proba(X_df[self.feature_columns])[0][1]))
+            except Exception as e:
+                print(f"[WARN] {name} inference failed: {e}")
+        return out
+
+    def _probability(self, X_df: pd.DataFrame):
+        members = self._member_probabilities(X_df)
+        if self.champion == 'ensemble' and 'catboost' in members:
+            members_all = self.ensemble_weights
+            blend = sum(members_all.get(k, 0.0) * members[k] for k in members if k in members_all)
+            if self.ensemble_calibrator is not None:
+                blend = float(np.clip(self.ensemble_calibrator.predict([blend])[0], 0.0, 1.0))
+            return blend, members
+        name = self.champion.replace('_graph', '').replace('_base', '')
+        if name in members:
+            return members[name], members
+        return members.get('catboost', 0.0), members
 
     def _run_inference(self, features: Dict, return_id: int, order_id: int, client_id: int) -> Dict:
         encoded = self.encoder.transform_single(features)
         X_dict = {k: float(encoded.get(k, 0.0)) for k in self.feature_columns}
         X_df = pd.DataFrame([X_dict]).reindex(columns=self.feature_columns, fill_value=0.0)
 
-        prob_fraud = float(self.pattern_model.predict_proba(X_df)[0][1])
+        prob_fraud, member_probs = self._probability(X_df)
 
         top_contributions = []
         try:
             from catboost import Pool
-            shap_vals = self.pattern_model.get_feature_importance(data=Pool(X_df), type='ShapValues')
+            cat_cols = self.base_columns if self.champion == 'catboost_base' else self.feature_columns
+            shap_vals = self.pattern_model.get_feature_importance(data=Pool(X_df[cat_cols]), type='ShapValues')
             row_vals = shap_vals[0]
-            contributions = {col: float(row_vals[i]) for i, col in enumerate(self.feature_columns)}
+            contributions = {col: float(row_vals[i]) for i, col in enumerate(cat_cols)}
             top_5 = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:5]
             top_contributions = [
                 {"feature": feat, "contribution": round(val, 4),
@@ -310,27 +378,24 @@ class OnnxFraudService:
         except Exception as e:
             print(f"[WARN] Объяснение пропущено: {e}")
 
-        #аномалия: работает, т.к. v5-metadata содержит numeric_columns
         anomaly_score, is_anomaly = 0.0, False
         if self.numeric_columns and all(c in X_df.columns for c in self.numeric_columns):
             X_scaled = self.scaler.transform(X_df[self.numeric_columns])
             anomaly_score = float(self.iforest.score_samples(X_scaled)[0])
             is_anomaly = anomaly_score < self.anomaly_threshold
 
-        rule_score = self._calculate_rule_score(features)
-        anomaly_risk = 1.0 if is_anomaly else 0.2
-        combined_score = 0.6 * prob_fraud + 0.25 * rule_score + 0.15 * anomaly_risk
-
-        decision = "BLOCK" if combined_score > self.threshold else (
-            "REVIEW" if combined_score > self.threshold * 0.8 else "APPROVE")
+        #единая политика решений (fraudcore.policy): калиброванная вероятность + независимые сигналы
+        decision = decide(prob_fraud, is_anomaly=bool(is_anomaly), rule_veto=rule_veto(features))
 
         return {
             "return_id": int(return_id), "client_id": int(client_id), "order_id": int(order_id),
             "probability_fraud": round(prob_fraud, 4),
+            "member_probabilities": {k: round(v, 4) for k, v in member_probs.items()},
             "anomaly_score": round(anomaly_score, 4), "is_anomaly": bool(is_anomaly),
-            "combined_score": round(combined_score, 4),
+            "combined_score": round(prob_fraud, 4),
             "decision": decision, "top_features": top_contributions,
-            "model_version": self.metadata.get('model_version', 'v5'),
+            "model_version": self.metadata.get('model_version', 'v6'),
+            "champion": self.champion,
             "timestamp": datetime.now().isoformat(),
         }
 
@@ -340,6 +405,7 @@ class OnnxFraudService:
         client_id = int(row["client_id"])
         as_of = row["return_created_at"] or datetime.now()
         agg = get_point_in_time_aggregates(client_id, as_of, row.get("phone_hash"))
+        agg.update(get_graph_features(client_id, as_of))
         clean = self.feature_engineer.prepare_features(row.to_dict(), agg=agg)
         return self._run_inference(clean, return_id, int(row['order_id']), client_id)
 
@@ -378,6 +444,7 @@ class OnnxFraudService:
 
         as_of = raw.get("return_created_at") or datetime.now()
         agg = get_point_in_time_aggregates(client_id, as_of, raw.get("phone_hash"))
+        agg.update(get_graph_features(client_id, as_of))
         clean = self.feature_engineer.prepare_features(raw, agg=agg)
         return self._run_inference(clean, return_id, order_id, client_id)
 

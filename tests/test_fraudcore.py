@@ -17,6 +17,25 @@ def test_contract_complete():
         assert isinstance(f[name], (int, float)), f'{name} not numeric'
 
 
+def test_graph_features_passed_from_agg():
+    f = build_features({'order_amount': 5000}, {'graph_component_size': 7, 'graph_fraud_neighbors': 2})
+    assert f['graph_component_size'] == 7
+    assert f['graph_fraud_neighbors'] == 2
+    assert f['graph_neighbors_count'] == 0  # дефолт, если не передан
+
+
+def test_policy_cost_threshold():
+    from fraudcore.policy import cost_threshold, decide, rule_veto
+    t = cost_threshold()
+    assert abs(t - 75 / 425) < 1e-9
+    assert decide(0.9) == 'BLOCK'
+    assert decide(0.0) == 'APPROVE'
+    assert decide(0.15) == 'REVIEW'          # полоса неопределённости
+    assert decide(0.0, is_anomaly=True) == 'REVIEW'
+    assert decide(0.0, rule_veto=True) == 'REVIEW'
+    assert rule_veto({'chargeback_history_90d': 1, 'account_age_days': 5}) is True
+
+
 def test_velocity_from_events_not_labels():
     agg = {'returns_7d': 2, 'returns_30d': 5, 'orders_30d': 10,
            'orders_before': 20, 'returns_before': 6}

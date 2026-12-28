@@ -25,7 +25,7 @@ services:
       - DB_PASSWORD=postgres
       - DB_NAME=fraudreturn
       # ML model path
-      - MODEL_PATH=./models/v5/fraud_model_v5.onnx
+      - MODEL_PATH=./models/v6/fraud_model_v6.onnx
       # ML-сервис запускает entrypoint.sh, Go не должен запускать второй экземпляр
       - START_ML_SERVICE=false
       # Секреты: в проде задавать через .env / secrets, дефолты только для dev

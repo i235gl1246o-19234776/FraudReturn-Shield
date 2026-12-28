@@ -2,7 +2,11 @@
 
 > **Статус (2026-12-28):** Этап 0 выполнен (ML-путь оживлён, безопасность закрыта, тесты есть).
 > Этапы 1–2 выполнены: честный генератор `datagen/`, единый `fraudcore/`, модель v5 с честными
-> метриками (`docs/MODEL_V5.md`, PR-AUC 0.987 out-of-time). Далее: Этап 3 (калибровка/политика решений).
+> метриками (`docs/MODEL_V5.md`, PR-AUC 0.987 out-of-time).
+> Этап 3 и графовый слой выполнены: `fraudcore/graph.py` (point-in-time граф по общим устройствам/IP/телефонам),
+> `fraudcore/policy.py` (cost-порог + REVIEW-полоса), изотоническая калибровка, сравнение архитектур
+> CatBoost(+граф)/MLP/LogReg/ансамбль — `docs/MODEL_V6.md`. Чемпион: CatBoost+граф (cost 1225 vs 2175 без графа).
+> Далее: GNN/sequence-модели, NLP-детектор угроз, drift-мониторинг, shadow-режим.
 
 Дата: 2026-12-28. Проанализированы: `main.go` (~3300 строк), `api.py`, `onnx_pipeline_3_.py`,
 `models/modelv4.1.py`, `seed_data.py`, `test/feature_encoder.py`, `dockerfile`, `docker-compose.yml`,

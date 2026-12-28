@@ -22,11 +22,20 @@ ML-порт 8000 наружу не публикуется: доступ к FastA
 ```
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest   # Windows: .venv\Scripts\pip
-pytest tests/ -v                                    # смоук-тесты ML-пайплайна
+pytest tests/ -v                                    # 22 теста: fraudcore, граф, политика, v6 smoke
 ```
-Обучение модели: `models/modelv4.1.py` (зависимости: `requirements-train.txt`).
+ML-пайплайн (модель v6):
+```
+python -m datagen.generator --clients 1200 --seed 42 --wipe   # честный симулятор с метками и кольцами
+python seed_data.py                                            # админ (bcrypt)
+python -m training.train_v6 --out models/v6                    # граф + CatBoost/MLP/LogReg/ансамбль
+python scripts/e2e_check.py                                    # e2e ML-API
+python scripts/score_check.py                                  # санити: фрод vs легит
+```
+Подробности: [docs/MODEL_V6.md](docs/MODEL_V6.md) (методология, сравнение архитектур, граф-сигналы,
+идеи GNN/sequence/NLP). Обучение старой v4-модели — `models/modelv4.1.py` (`requirements-train.txt`).
 
-> ⚠️ Текущие метрики качества получены на синтетических данных. План развития и найденные
+> ⚠️ Метрики получены на синтетических данных (симулятор). План развития и найденные
 > проблемы: [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
 
 ## О проекте

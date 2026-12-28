@@ -101,15 +101,64 @@
     "claimed_reason",
     "delivery_address_type"
   ],
-  "optimal_threshold": 0.13,
+  "optimal_threshold": 0.07,
   "anomaly_threshold": -0.5472340682384563,
   "fp_cost": 75,
   "fn_cost": 350,
-  "pr_auc_val": 0.98430692420086,
-  "pr_auc_test": 0.987252076275222,
-  "roc_auc_test": 0.9888003982080638,
-  "brier_test": 0.07463864545425013,
-  "recall_at_fpr1_test": 0.8775510204081632,
+  "pr_auc_val": 0.9842656076938356,
+  "pr_auc_test": 0.9768624789394461,
+  "roc_auc_test": 0.9846109175377469,
+  "brier_test": 0.07056794948510928,
+  "brier_test_raw": 0.07463864545425013,
+  "calibration": "isotonic",
+  "reliability_test": [
+    {
+      "bin": [
+        0.0,
+        0.1
+      ],
+      "n": 125,
+      "mean_pred": 0.0125,
+      "observed_freq": 0.056
+    },
+    {
+      "bin": [
+        0.2,
+        0.30000000000000004
+      ],
+      "n": 15,
+      "mean_pred": 0.28571428571428564,
+      "observed_freq": 0.6666666666666666
+    },
+    {
+      "bin": [
+        0.30000000000000004,
+        0.4
+      ],
+      "n": 4,
+      "mean_pred": 0.34054096748943696,
+      "observed_freq": 1.0
+    },
+    {
+      "bin": [
+        0.4,
+        0.5
+      ],
+      "n": 5,
+      "mean_pred": 0.42857142857142855,
+      "observed_freq": 1.0
+    },
+    {
+      "bin": [
+        0.8,
+        0.9
+      ],
+      "n": 13,
+      "mean_pred": 0.8333333333333335,
+      "observed_freq": 1.0
+    }
+  ],
+  "recall_at_fpr1_test": 0.9285714285714286,
   "training_samples": 1029,
   "validation_samples": 221,
   "test_samples": 221,
@@ -117,26 +166,26 @@
   "fraud_rate_test": 0.4434389140271493,
   "scale_pos_weight": 3.59375,
   "metrics_val": {
-    "threshold": 0.13,
-    "precision": 0.8311688311688312,
+    "threshold": 0.07,
+    "precision": 0.8421052631578947,
     "recall": 0.9846153846153847,
-    "fpr": 0.08333333333333333,
+    "fpr": 0.07692307692307693,
     "tp": 64,
-    "fp": 13,
+    "fp": 12,
     "fn": 1,
-    "tn": 143,
-    "expected_cost": 1325
+    "tn": 144,
+    "expected_cost": 1250
   },
   "metrics_test": {
-    "threshold": 0.13,
-    "precision": 0.9285714285714286,
+    "threshold": 0.07,
+    "precision": 0.9479166666666666,
     "recall": 0.9285714285714286,
-    "fpr": 0.056910569105691054,
+    "fpr": 0.04065040650406504,
     "tp": 91,
-    "fp": 7,
+    "fp": 5,
     "fn": 7,
-    "tn": 116,
-    "expected_cost": 2975
+    "tn": 118,
+    "expected_cost": 2825
   },
   "recall_by_pattern_test": {
     "friendly_fraud": 0.975609756097561,

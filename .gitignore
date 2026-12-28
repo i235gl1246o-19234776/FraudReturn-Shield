@@ -18,6 +18,7 @@ __pycache__/
 *.log
 logs/
 fraud_predictions*.csv
+catboost_info/
 
 # OS
 Thumbs.db

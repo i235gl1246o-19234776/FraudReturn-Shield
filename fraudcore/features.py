@@ -19,6 +19,7 @@ from .vocab import (
     HIGH_VALUE_THRESHOLD, NEW_ACCOUNT_DAYS, FAST_RETURN_DAYS, NIGHT_HOURS,
     FIRST_ORDER_DISCOUNT_THRESHOLD, CATEGORIES, CLAIMED_REASONS, ADDRESS_TYPES,
 )
+from .graph import GRAPH_FEATURES, GRAPH_DEFAULTS
 
 #числовые признаки модели v4/v5 (порядок как в metadata feature_columns до OHE)
 NUMERIC_FEATURES = [
@@ -36,6 +37,9 @@ NUMERIC_FEATURES = [
 
 CATEGORICAL_FEATURES = ['category', 'claimed_reason', 'delivery_address_type']
 
+#полный набор для v6+ (базовые + графовые); v5-модель использует только базовые
+ALL_NUMERIC_FEATURES = NUMERIC_FEATURES + GRAPH_FEATURES
+
 #дефолты: используются И при обучении (пропуски), И при инференсе (отсутствующие поля)
 DEFAULTS = {
     'account_age_days': 365, 'total_purchases': 1, 'total_returns': 0,
@@ -52,6 +56,7 @@ DEFAULTS = {
     'refund_velocity_30d': 0, 'support_ticket_count_30d': 0, 'review_count_30d': 0,
     'negative_review_cluster': 0, 'threat_language_detected': 0, 'legal_claim_threat': 0,
     'category': 'Электроника', 'claimed_reason': 'Передумал', 'delivery_address_type': 'home',
+    **GRAPH_DEFAULTS,
 }
 
 
@@ -199,6 +204,10 @@ def build_features(raw: Mapping, agg: Optional[Mapping] = None) -> dict:
     f['device_new'] = int(device_age < NEW_ACCOUNT_DAYS)
     f['device_trust_score'] = device_trust(int(_num(agg.get('device_fraud_90d'), 0)), device_age)
     f['ip_trust_score'] = ip_trust(int(_num(agg.get('ip_fraud_90d'), 0)), ip_age)
+
+    #--- графовые признаки (из agg['graph_*'], считаются fraudcore.graph) ---
+    for name in GRAPH_FEATURES:
+        f[name] = _num(agg.get(name), DEFAULTS[name])
 
     #--- заполнение пропусков дефолтами ---
     for k, v in DEFAULTS.items():

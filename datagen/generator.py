@@ -52,8 +52,11 @@ class ReturnFraudSimulator:
         self.chargebacks = []
 
     #--- профили ---
-    def _make_client(self, cid, kind, ring=None):
-        age = self.rng.randint(20, 730) if kind != 'ring' else self.rng.randint(1, 45)
+    def _make_client(self, cid, kind, ring=None, household_ip=None):
+        if kind == 'ring':
+            age = self.rng.randint(30, 700)          # кольца существуют весь год, не только в конце
+        else:
+            age = self.rng.randint(20, 730)
         region = self.rng.choice(REGIONS)
         lat, lng = CITIES[region]
         lat += self.rng.uniform(-0.4, 0.4)
@@ -69,7 +72,7 @@ class ReturnFraudSimulator:
             'phone_hash': hashlib.sha256(phone.encode()).hexdigest(),
             'preferred_category': self.rng.choices(
                 CATEGORIES, weights=[0.28, 0.32, 0.14, 0.10, 0.09, 0.07])[0],
-            'home_ip': f'10.{self.rng.randint(0, 255)}.{self.rng.randint(0, 255)}.{self.rng.randint(1, 254)}',
+            'home_ip': household_ip or f'10.{self.rng.randint(0, 255)}.{self.rng.randint(0, 255)}.{self.rng.randint(1, 254)}',
             'home_device': f'dev_{cid:05d}_{self.rng.randint(100, 999)}',
         }
 
@@ -80,7 +83,7 @@ class ReturnFraudSimulator:
                     for _ in range(self.rng.randint(1, 2))],
             'devices': [f'emu_{ring_id}_{i}' for i in range(self.rng.randint(1, 2))],
             'phone': f'+79{self.rng.randint(10**8, 10**9 - 1)}',
-            'device_first_seen': NOW - timedelta(days=self.rng.randint(1, 20)),
+            'device_first_seen': NOW - timedelta(days=self.rng.randint(60, 365)),
         }
 
     #--- события ---
@@ -233,7 +236,7 @@ class ReturnFraudSimulator:
 
         #отложенная метка: chargeback через 30-90 дней (если успел прийти)
         if label in ('friendly_fraud', 'organized_fraud'):
-            p_cb = 0.12 if label == 'friendly_fraud' else 0.30
+            p_cb = 0.12 if label == 'friendly_fraud' else 0.35
             if self.rng.random() < p_cb:
                 cb_date = created + timedelta(days=self.rng.randint(30, 90))
                 if cb_date <= NOW:
@@ -280,8 +283,16 @@ class ReturnFraudSimulator:
         n_friendly = int(self.n_clients * 0.06)
         n_normal = self.n_clients - n_friendly - n_rings * 4
 
+        #«семейные» общие IP: небольшой шум, чтобы графовые признаки не были идеальными
+        household_ips = [f'10.250.{i}.{self.rng.randint(1, 254)}' for i in range(max(1, int(self.n_clients * 0.05)))]
+        household_members = {}
+
         for _ in range(n_normal):
-            c = self._make_client(cid, 'normal'); cid += 1
+            hh = None
+            if self.rng.random() < 0.08:
+                hh = self.rng.choice(household_ips)
+                household_members.setdefault(hh, []).append(cid)
+            c = self._make_client(cid, 'normal', household_ip=hh); cid += 1
             self.clients.append(c)
             for _ in range(self.rng.randint(2, 25)):
                 o = self._gen_order(c, oid); oid += 1
@@ -294,10 +305,10 @@ class ReturnFraudSimulator:
                 self._gen_return(c, o, rid); rid += 1
         for _ in range(n_rings):
             ring = self._make_ring(ring_id, 4); ring_id += 1
-            for _ in range(self.rng.randint(3, 6)):
+            for _ in range(self.rng.randint(4, 7)):
                 c = self._make_client(cid, 'ring', ring); cid += 1
                 self.clients.append(c)
-                for _ in range(self.rng.randint(1, 4)):
+                for _ in range(self.rng.randint(2, 6)):
                     o = self._gen_order(c, oid); oid += 1
                     self._gen_return(c, o, rid); rid += 1
 

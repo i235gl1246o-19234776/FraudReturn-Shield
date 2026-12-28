@@ -22,6 +22,7 @@ import pandas as pd
 import psycopg2
 from catboost import CatBoostClassifier, Pool
 from sklearn.ensemble import IsolationForest
+from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import average_precision_score, roc_auc_score, confusion_matrix, brier_score_loss
 from sklearn.preprocessing import StandardScaler
 
@@ -263,11 +264,19 @@ def main():
     )
     model.fit(Pool(X_tr, y_tr), eval_set=Pool(X_va, y_va))
 
-    proba_va = model.predict_proba(X_va)[:, 1]
-    proba_te = model.predict_proba(X_te)[:, 1]
+    proba_va_raw = model.predict_proba(X_va)[:, 1]
+    proba_te_raw = model.predict_proba(X_te)[:, 1]
+
+    #калибровка: isotonic на валидации (честно: test не участвует в обучении калибратора)
+    calibrator = IsotonicRegression(out_of_bounds='clip', y_min=0.0, y_max=1.0)
+    calibrator.fit(proba_va_raw, y_va)
+    proba_va = calibrator.predict(proba_va_raw)
+    proba_te = calibrator.predict(proba_te_raw)
+
     pr_auc_va = average_precision_score(y_va, proba_va)
     pr_auc_te = average_precision_score(y_te, proba_te)
     roc_te = roc_auc_score(y_te, proba_te)
+    brier_raw = float(brier_score_loss(y_te, proba_te_raw))
 
     #cost-оптимальный порог на валидации
     thresholds = np.arange(0.05, 0.95, 0.01)
@@ -288,6 +297,16 @@ def main():
     metrics_te = evaluate(y_te, proba_te, best_t)
     brier = float(brier_score_loss(y_te, proba_te))
 
+    #reliability diagram (10 бинов) по калиброванным вероятностям
+    bins = np.linspace(0, 1, 11)
+    reliability = []
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        mask = (proba_te >= lo) & (proba_te < hi)
+        if mask.any():
+            reliability.append({'bin': [float(lo), float(hi)], 'n': int(mask.sum()),
+                                'mean_pred': float(proba_te[mask].mean()),
+                                'observed_freq': float(y_te[mask].mean())})
+
     #по типам фрода
     per_pattern = {}
     for lab in df_te['label'].unique():
@@ -307,6 +326,7 @@ def main():
     model.save_model(os.path.join(args.out, 'fraud_model_v5.cbm'))
     model.save_model(os.path.join(args.out, 'fraud_model_v5.onnx'), format='onnx')
     encoder.save(os.path.join(args.out, 'ohe_encoder_v5.pkl'))
+    joblib.dump(calibrator, os.path.join(args.out, 'calibrator_v5.pkl'))
     joblib.dump(scaler, os.path.join(args.out, 'scaler_v5.pkl'))
     joblib.dump(iforest, os.path.join(args.out, 'anomaly_model_v5.pkl'))
     metadata = {
@@ -318,7 +338,8 @@ def main():
         'anomaly_threshold': anomaly_threshold,
         'fp_cost': FP_COST, 'fn_cost': FN_COST,
         'pr_auc_val': float(pr_auc_va), 'pr_auc_test': float(pr_auc_te),
-        'roc_auc_test': float(roc_te), 'brier_test': brier,
+        'roc_auc_test': float(roc_te), 'brier_test': brier, 'brier_test_raw': brier_raw,
+        'calibration': 'isotonic', 'reliability_test': reliability,
         'recall_at_fpr1_test': recall_fpr1,
         'training_samples': len(df_tr), 'validation_samples': len(df_va), 'test_samples': len(df_te),
         'fraud_rate_train': float(y_tr.mean()), 'fraud_rate_test': float(y_te.mean()),
@@ -331,8 +352,8 @@ def main():
     with open(os.path.join(args.out, 'metadata_v5.json'), 'w', encoding='utf-8') as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-    print('\n=== РЕЗУЛЬТАТЫ (test, out-of-time) ===')
-    print(f"PR-AUC: {pr_auc_te:.4f} | ROC-AUC: {roc_te:.4f} | Brier: {brier:.4f}")
+    print('\n=== РЕЗУЛЬТАТЫ (test, out-of-time, калиброванные вероятности) ===')
+    print(f"PR-AUC: {pr_auc_te:.4f} | ROC-AUC: {roc_te:.4f} | Brier: {brier:.4f} (raw: {brier_raw:.4f})")
     print(f"Recall@FPR=1%: {recall_fpr1:.3f}")
     print(f"Cost-порог: {best_t:.2f} -> {metrics_te}")
     print(f"Recall по паттернам: {per_pattern}")

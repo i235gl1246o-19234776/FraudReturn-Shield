@@ -115,6 +115,7 @@ type ResultData struct {
 	OrderID          int                  `json:"orderID"`
 	ClientID         int                  `json:"clientID"`
 	ScoreSource      string               `json:"scoreSource"`
+	Decision         string               `json:"decision,omitempty"`
 }
 
 //тип для записей базы данных как мапа строк в интерфейсы
@@ -1795,13 +1796,14 @@ func usersPage(w http.ResponseWriter, r *http.Request) {
 func calculateRisk(f FormData) ResultData {
 	log.Printf("[DEBUG] FormData: %+v", f)
 
-	score, mlFeatures, err := predictRiskWithFeatures(f)
+	score, decision, mlFeatures, err := predictRiskWithFeatures(f)
 	scoreSource := "model"
 
 	if err != nil {
 		//fail-safe: если ML недоступен, не одобряем автоматически, а отправляем на ручную проверку
 		log.Printf("⚠️ ML-модель недоступна: %v — fallback на правила, решение REVIEW", err)
 		score = calculateRiskFallback(f)
+		decision = "REVIEW"
 		mlFeatures = []FeatureExplanation{}
 		scoreSource = "rules"
 	}
@@ -1813,12 +1815,9 @@ func calculateRisk(f FormData) ResultData {
 		score = 1
 	}
 
-	if db != nil && f.ClientID > 0 {
-		enrichedScore, _ := enrichRiskFromDB(f.ClientID, float64(score))
-		score = float32(enrichedScore)
-	}
-
-	level, class, recommendation := getRiskLevel(score)
+	//решение принимает Python по единой cost-политике (fraudcore.policy);
+	//Go только отображает его. Правила поверх модели не добавляются (нет двойного учёта).
+	level, class, recommendation := riskLevelFromDecision(decision)
 	if scoreSource == "rules" {
 		level, class = "Средний", "medium"
 		recommendation = "⚠️ ML-модель недоступна — требуется ручная проверка оператором"
@@ -1827,7 +1826,8 @@ func calculateRisk(f FormData) ResultData {
 	normalizedFeatures := normalizeContributions(mlFeatures)
 	factors := getRiskFactors(f, normalizedFeatures)
 
-	log.Printf("[INFO] Final score: %.4f, Level: %s, Source: %s, Factors: %v", score, level, scoreSource, factors)
+	log.Printf("[INFO] Final score: %.4f, Decision: %s, Level: %s, Source: %s, Factors: %v",
+		score, decision, level, scoreSource, factors)
 
 	return ResultData{
 		FormData:         f,
@@ -1842,6 +1842,19 @@ func calculateRisk(f FormData) ResultData {
 		OrderID:          f.OrderID,
 		ClientID:         f.ClientID,
 		ScoreSource:      scoreSource,
+		Decision:         decision,
+	}
+}
+
+//riskLevelFromDecision — отображение решения политики (APPROVE/REVIEW/BLOCK) в уровень риска UI
+func riskLevelFromDecision(decision string) (string, string, string) {
+	switch decision {
+	case "BLOCK":
+		return "Высокий", "high", "❌ Отклонить возврат: высокий риск мошенничества"
+	case "REVIEW":
+		return "Средний", "medium", "⚠️ Требуется проверка оператором"
+	default:
+		return "Низкий", "low", "✅ Автоматическое одобрение возврата"
 	}
 }
 
@@ -2270,8 +2283,8 @@ func loadModel(modelPath string) error {
 	return nil
 }
 
-//функция предсказания риска с получением топ-признаков через fastapi-эндпоинт
-func predictRiskWithFeatures(f FormData) (float32, []FeatureExplanation, error) {
+//функция предсказания риска с получением решения политики и топ-признаков через fastapi-эндпоинт
+func predictRiskWithFeatures(f FormData) (float32, string, []FeatureExplanation, error) {
 	payload := FastAPIFraudPayloadRequest{
 		ClientID: f.ClientID, OrderID: f.OrderID, ReturnID: 0,
 		AccountAgeDays: f.AccountAgeDays, TotalOrders: f.TotalOrders,
@@ -2297,21 +2310,25 @@ func predictRiskWithFeatures(f FormData) (float32, []FeatureExplanation, error) 
 	err := callFastAPI("/api/predict-fraud-payload", payload, &resp)
 	if err != nil {
 		log.Printf("[ERROR] FastAPI predict error: %v", err)
-		return 0, []FeatureExplanation{}, err
+		return 0, "", []FeatureExplanation{}, err
 	}
 	if !resp.Success {
-		return 0, []FeatureExplanation{}, fmt.Errorf("%s", resp.Error)
+		return 0, "", []FeatureExplanation{}, fmt.Errorf("%s", resp.Error)
 	}
 
 	score := resp.CombinedScore
-	if score == 0 {
+	if score == 0 && resp.ProbabilityFraud != 0 {
 		score = resp.ProbabilityFraud
 	}
+	decision := resp.Decision
+	if decision == "" {
+		decision = "REVIEW"
+	}
 
-	log.Printf("[INFO] v4 prediction: combined=%.4f, prob=%.4f, decision=%s, features=%d",
-		resp.CombinedScore, resp.ProbabilityFraud, resp.Decision, len(resp.TopFeatures))
+	log.Printf("[INFO] v6 prediction: prob=%.4f, decision=%s, features=%d",
+		resp.ProbabilityFraud, decision, len(resp.TopFeatures))
 
-	return float32(score), resp.TopFeatures, nil
+	return float32(score), decision, resp.TopFeatures, nil
 }
 
 //вспомогательные функции парсинга строковых значений в числовые и булевы типы
@@ -3091,7 +3108,7 @@ func main() {
 		log.Fatalf("Не удалось получить рабочую директорию: %v", err)
 	}
 
-	modelPath := filepath.Join(execDir, "models", "v5", "fraud_model_v5.onnx")
+	modelPath := filepath.Join(execDir, "models", "v6", "fraud_model_v6.onnx")
 	if err := loadModel(modelPath); err != nil {
 		log.Printf("⚠️ Не удалось загрузить модель: %v", err)
 		pythonModelLoaded = false
