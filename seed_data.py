@@ -191,6 +191,14 @@ def create_tables(cur):
     CREATE INDEX IF NOT EXISTS idx_tickets_client_time ON support_tickets(client_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_reviews_client_time ON product_reviews(client_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_chargebacks_client_time ON chargebacks(client_id, chargeback_date);
+
+    -- Миграции (идемпотентно): решения оператора + метки для петли обучения
+    ALTER TABLE check_history ADD COLUMN IF NOT EXISTS decision VARCHAR(20);
+    ALTER TABLE check_history ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP;
+    ALTER TABLE returns ADD COLUMN IF NOT EXISTS label VARCHAR(20) NOT NULL DEFAULT 'unknown';
+    ALTER TABLE returns ADD COLUMN IF NOT EXISTS label_source VARCHAR(30);
+    ALTER TABLE returns ADD COLUMN IF NOT EXISTS labeled_at TIMESTAMP;
+    ALTER TABLE returns ADD COLUMN IF NOT EXISTS fraud_pattern VARCHAR(50);
     """
     cur.execute(schema_sql)
 
@@ -382,8 +390,10 @@ def generate_related_data(cur, clients_list, order_map):
 
 
 def create_admin_user(cur):
-    """Создание администратора с паролем в открытом виде (для демо)"""
-    print("🔐 Создание администратора (демо-режим, пароль в открытом виде)...")
+    """Создание администратора: пароль хешируется bcrypt (демо-пароль из env ADMIN_PASSWORD)"""
+    import bcrypt
+    admin_password = os.getenv('ADMIN_PASSWORD', 'admin123')
+    print("🔐 Создание администратора (bcrypt-хеш пароля)...")
 
     # Создаём клиента для админа, если его нет
     cur.execute("SELECT client_id FROM clients WHERE registration_city = 'System_Admin' LIMIT 1")
@@ -399,14 +409,20 @@ def create_admin_user(cur):
     else:
         admin_client_id = admin_client[0]
 
-    # Создаём учётную запись (пароль 'admin123' в открытом виде)
+    password_hash = bcrypt.hashpw(admin_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
     cur.execute("""
         INSERT INTO user_accounts (client_id, login, password_hash, role)
-        VALUES (%s, 'admin', 'admin123', 'admin')
+        VALUES (%s, 'admin', %s, 'admin')
         ON CONFLICT (login) DO NOTHING
-    """, (admin_client_id,))
+    """, (admin_client_id, password_hash))
 
-    print("✅ Администратор: login=admin, password=admin123")
+    # Миграция legacy-БД: plaintext-пароль админа заменяем bcrypt-хешем
+    cur.execute("""
+        UPDATE user_accounts SET password_hash = %s
+        WHERE login = 'admin' AND password_hash NOT LIKE '$2%%'
+    """, (password_hash,))
+
+    print("✅ Администратор: login=admin (пароль из ADMIN_PASSWORD, по умолчанию admin123)")
 
 
 def main():

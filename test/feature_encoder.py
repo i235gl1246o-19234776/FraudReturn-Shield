@@ -38,6 +38,13 @@ class OneHotFeatureEncoder:
 
         return df_out
 
+    def fit_transform(self, df: pd.DataFrame, categorical_cols: List[str]) -> pd.DataFrame:
+        self.fit(df, categorical_cols)
+        return self.transform(df)
+
+    def transform_single(self, features: Dict) -> Dict:
+        return self.transform_single_dict(features)
+
     def transform_single_dict(self, features_dict: Dict) -> Dict:
         if not self.fitted:
             raise ValueError("Encoder not fitted.")

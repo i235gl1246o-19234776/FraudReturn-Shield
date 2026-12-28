@@ -19,6 +19,14 @@ def _register_pickle_classes():
 #вызов регистрации ДО импорта моделей
 _register_pickle_classes()
 
+#защита от падений на консолях с не-UTF8 кодировкой (Windows cp1251 и т.п.)
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+
 #импорт сторонних библиотек для асинхронности, работы с данными, ML и FastAPI
 import asyncio
 import json
@@ -39,8 +47,20 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 #импорт сервиса фрода и енкодера признаков из внешнего модуля
-from onnx_pipeline_3_ import OnnxFraudService
+from onnx_pipeline_3_ import OnnxFraudService, conn_params as DB_PARAMS
 from test.feature_encoder import OneHotFeatureEncoder
+
+#internal-токен для защиты ML API от прямых внешних вызовов (Go передаёт его в заголовке)
+INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
+#разрешённые источники CORS (веб-интерфейс Go)
+CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:8083,http://127.0.0.1:8083').split(',') if o.strip()]
+#whitelist моделей: загрузка произвольных путей запрещена (pickle = риск RCE)
+ALLOWED_MODEL_FILES = {
+    'fraud_model_v6.onnx', 'fraud_model_v6.cbm', 'catboost_v6.cbm',
+    'fraud_model_v5.onnx', 'fraud_model_v5.cbm',
+    'fraud_model_v4_27patterns.onnx', 'fraud_model_v4_27patterns.cbm',
+    'Bert.onnx', 'model.onnx',
+}
 
 #глобальные переменные: пул потоков, сессии моделей, данные чата и BM25
 _executor = ThreadPoolExecutor(max_workers=4)
@@ -194,6 +214,7 @@ class FraudV4PredictionResponse(BaseModel):
     combined_score: Optional[float] = None
     decision: Optional[str] = None
     top_features: Optional[List[Dict[str, Any]]] = None
+    model_version: Optional[str] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
 
@@ -258,10 +279,10 @@ def load_fraud_model(model_path: str, use_v4: bool = True) -> Dict[str, Any]:
                     return load_fraud_model_legacy(model_path.replace('.onnx', '.cbm'))
         except Exception:
             pass
-        base_dir = os.path.dirname(model_path) or 'models'
-        metadata_path = os.path.join(base_dir, 'metadata_v4_27patterns.json')
-        anomaly_scaler_path = os.path.join(base_dir, 'scaler_v4.pkl')
-        anomaly_model_path = os.path.join(base_dir, 'anomaly_model_v4.pkl')
+        base_dir = os.path.dirname(model_path) or 'models/v6'
+        metadata_path = os.path.join(base_dir, 'metadata_v6.json')
+        anomaly_scaler_path = os.path.join(base_dir, 'scaler_v6.pkl')
+        anomaly_model_path = os.path.join(base_dir, 'anomaly_model_v6.pkl')
         return load_fraud_model_v4(
             onnx_path=model_path,
             metadata_path=metadata_path,
@@ -657,10 +678,10 @@ async def chat_query_async(message: str, qa_path: Optional[str] = None, model_pa
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log("[INFO] Starting FraudReturn Shield API...")
-    onnx_path = "models/fraud_model_v4_27patterns.onnx"
-    metadata_path = "models/metadata_v4_27patterns.json"
-    anomaly_scaler_path = "models/scaler_v4.pkl"
-    anomaly_model_path = "models/anomaly_model_v4.pkl"
+    onnx_path = "models/v6/fraud_model_v6.onnx"
+    metadata_path = "models/v6/metadata_v6.json"
+    anomaly_scaler_path = "models/v6/scaler_v6.pkl"
+    anomaly_model_path = "models/v6/anomaly_model_v6.pkl"
     if os.path.exists(onnx_path) and os.path.exists(metadata_path) and \
        os.path.exists(anomaly_scaler_path) and os.path.exists(anomaly_model_path):
         _log(f"[INFO] Auto-loading Fraud v4 model: {onnx_path}")
@@ -688,14 +709,26 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-#настройка cors middleware для разрешения кросс-доменных запросов
+#настройка cors middleware: только доверенные источники (веб-интерфейс Go)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+#middleware internal-токена: ML API доступен только бэкенду Go (или с токеном)
+@app.middleware("http")
+async def internal_token_middleware(request, call_next):
+    if request.url.path.startswith("/api/"):
+        if INTERNAL_API_TOKEN:
+            if request.headers.get("X-Internal-Token") != INTERNAL_API_TOKEN:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=401, content={"success": False, "error": "Unauthorized"})
+        else:
+            _log("[WARN] INTERNAL_API_TOKEN не задан — ML API доступен без авторизации (только для dev)")
+    return await call_next(request)
 
 #api эндпоинты для предсказаний и работы с базой данных
 @app.post("/api/predict-fraud-payload", response_model=FraudV4PredictionResponse)
@@ -722,6 +755,7 @@ async def api_predict_fraud_payload(request: FraudPayloadRequest):
                 combined_score=result.get('combined_score'),
                 decision=result.get('decision'),
                 top_features=result.get('top_features', []),
+                model_version=result.get('model_version'),
                 timestamp=result.get('timestamp')
             )
         else:
@@ -735,13 +769,7 @@ async def api_predict_fraud_payload(request: FraudPayloadRequest):
 async def get_client(client_id: int):
     conn = None
     try:
-        conn = psycopg2.connect(
-            host='localhost',
-            port=5432,
-            database='fraud_return_db',
-            user='postgres',
-            password='OmegaBloody13'
-        )
+        conn = psycopg2.connect(**DB_PARAMS)
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("""
             SELECT client_id, account_age_days, total_orders, total_returns,
@@ -773,13 +801,7 @@ async def get_client(client_id: int):
 async def get_orders(client_id: int = None, q: str = ""):
     conn = None
     try:
-        conn = psycopg2.connect(
-            host='localhost',
-            port=5432,
-            database='fraud_return_db',
-            user='postgres',
-            password='OmegaBloody13'
-        )
+        conn = psycopg2.connect(**DB_PARAMS)
         cur = conn.cursor(cursor_factory=RealDictCursor)
         if client_id:
             cur.execute("""
@@ -834,13 +856,7 @@ async def get_orders(client_id: int = None, q: str = ""):
 async def get_order(order_id: int):
     conn = None
     try:
-        conn = psycopg2.connect(
-            host='localhost',
-            port=5432,
-            database='fraud_return_db',
-            user='postgres',
-            password='OmegaBloody13'
-        )
+        conn = psycopg2.connect(**DB_PARAMS)
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("""
             SELECT order_id, client_id, order_amount, items_count,
@@ -893,18 +909,24 @@ async def root():
 async def health_check():
     return {
         "status": "healthy",
-        "fraud_model_loaded": _fraud_session is not None,
+        "fraud_model_loaded": _fraud_service is not None or _fraud_session is not None,
+        "fraud_v4_loaded": _fraud_service is not None,
         "chat_model_loaded": _chat_session is not None,
         "qa_data_loaded": _qa_data is not None
     }
 
 @app.post("/api/load-models", response_model=LoadModelResponse)
 async def api_load_model(request: LoadModelRequest):
+    #загрузка только по whitelist имён файлов внутри models/ (защита от pickle-RCE)
+    model_name = os.path.basename(request.model_path.replace('\\', '/'))
+    if model_name not in ALLOWED_MODEL_FILES:
+        return LoadModelResponse(success=False, error=f"Model not allowed: {model_name}. Allowed: {sorted(ALLOWED_MODEL_FILES)}")
+    safe_path = os.path.join("models", model_name)
     if request.model_type == "fraud":
-        result = load_fraud_model(request.model_path, use_v4=request.use_v4)
+        result = load_fraud_model(safe_path, use_v4=request.use_v4)
         return LoadModelResponse(success=result['success'], error=result.get('error'))
     elif request.model_type == "chat":
-        success = _init_chat_model(request.model_path)
+        success = _init_chat_model(safe_path)
         return LoadModelResponse(success=success, error=None if success else "Failed to initialize chat models")
     else:
         return LoadModelResponse(success=False, error=f"Unknown models type: {request.model_type}")
@@ -937,6 +959,7 @@ async def api_predict_fraud_v4(request: FraudV4PredictionRequest):
                 combined_score=result.get('combined_score'),
                 decision=result.get('decision'),
                 top_features=result.get('top_features', []),
+                model_version=result.get('model_version'),
                 timestamp=result.get('timestamp')
             )
         else:

@@ -1,0 +1,11 @@
+# Зависимости для обучения/экспериментов (models/modelv4.1.py, BERT_proj.ipynb)
+-r requirements.txt
+matplotlib==3.10.8
+seaborn
+shap
+onnx
+skl2onnx
+torch==2.11.0
+transformers==5.5.3
+sentence-transformers==5.4.0
+jupyter

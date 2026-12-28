@@ -33,6 +33,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # Копируем приложение
 COPY api.py onnx_pipeline_3_.py seed_data.py ./
+COPY fraudcore/ ./fraudcore/
 COPY models/ ./models/
 COPY test/ ./test/
 COPY other/ ./other/
@@ -78,6 +79,8 @@ COPY --from=python-builder --chown=appuser:appuser \
 COPY --chown=appuser:appuser \
     api.py onnx_pipeline_3_.py seed_data.py entrypoint.sh ./
 COPY --chown=appuser:appuser \
+    fraudcore/ ./fraudcore/
+COPY --chown=appuser:appuser \
     models/ ./models/
 COPY --chown=appuser:appuser \
     test/ ./test/
@@ -88,8 +91,9 @@ COPY --chown=appuser:appuser \
 COPY --chown=appuser:appuser \
     templates/ ./templates/
 
-# Права на исполнение
-RUN chmod +x ./bin/main ./entrypoint.sh ./seed_data.py && \
+# Права на исполнение + защита от CRLF (Windows-checkout)
+RUN sed -i 's/\r$//' ./entrypoint.sh && \
+    chmod +x ./bin/main ./entrypoint.sh ./seed_data.py && \
     find ./test -name "*.py" -exec chmod +x {} \; 2>/dev/null || true
 
 USER appuser
@@ -104,8 +108,9 @@ ENV PORT=:8083 \
     DB_USER=postgres \
     DB_PASSWORD=postgres \
     DB_NAME=fraudreturn \
-    MODEL_PATH=./models/fraud_model_v4_27patterns.onnx \
-    PYTHONPATH=/app
+    MODEL_PATH=./models/v6/fraud_model_v6.onnx \
+    PYTHONPATH=/app \
+    START_ML_SERVICE=false
 
 # Healthcheck: проверяем основной сервис (Go), ML-сервис проверяется косвенно
 HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \

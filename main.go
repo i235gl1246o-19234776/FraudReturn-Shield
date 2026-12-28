@@ -1,7 +1,11 @@
+package main
+
 //импорт стандартных библиотек для работы с буферами, контекстом, базой данных, кодированием, json, шаблонами, io, логированием, математикой, сетью, файловой системой, отладкой, сортировкой, строками и временем
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -110,6 +114,8 @@ type ResultData struct {
 	RiskPercent      int                  `json:"riskPercent"`
 	OrderID          int                  `json:"orderID"`
 	ClientID         int                  `json:"clientID"`
+	ScoreSource      string               `json:"scoreSource"`
+	Decision         string               `json:"decision,omitempty"`
 }
 
 //тип для записей базы данных как мапа строк в интерфейсы
@@ -148,6 +154,45 @@ var (
 	pythonModelLoaded bool = false
 	db                *sql.DB
 )
+
+//секрет подписи сессионных кук (HMAC-SHA256): в проде обязательно задавать через env
+var sessionSecret = []byte(getEnv("SESSION_SECRET", "dev-only-insecure-secret-change-me"))
+
+//internal-токен для вызовов FastAPI (должен совпадать с INTERNAL_API_TOKEN у Python)
+var internalAPIToken = getEnv("INTERNAL_API_TOKEN", "")
+
+//signSession подписывает полезную нагрузку сессии: base64(payload).base64(hmac)
+func signSession(payload []byte) string {
+	mac := hmac.New(sha256.New, sessionSecret)
+	mac.Write(payload)
+	return base64.StdEncoding.EncodeToString(payload) + "." + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+//verifySession проверяет подпись куки и возвращает данные пользователя
+func verifySession(cookieValue string) (map[string]interface{}, bool) {
+	parts := strings.SplitN(cookieValue, ".", 2)
+	if len(parts) != 2 {
+		return nil, false
+	}
+	payload, err := base64.StdEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, false
+	}
+	sig, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, false
+	}
+	mac := hmac.New(sha256.New, sessionSecret)
+	mac.Write(payload)
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return nil, false
+	}
+	var user map[string]interface{}
+	if err := json.Unmarshal(payload, &user); err != nil {
+		return nil, false
+	}
+	return user, true
+}
 
 //маппинг технических имен признаков на читаемые русские названия для отображения в интерфейсе
 var featureLabelMap = map[string]string{
@@ -229,42 +274,42 @@ func applyJSONHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 }
 
-//функция извлечения client_id из запроса: сначала из query-параметров, затем из куки пользователя
+//функция извлечения client_id из подписанной сессионной куки
+//query-параметр client_id разрешён только администратору (защита от IDOR)
 func getClientIDFromRequest(r *http.Request) (int, error) {
-	clientIDStr := r.URL.Query().Get("client_id")
+	cookie, err := r.Cookie("user")
+	if err != nil {
+		return 0, fmt.Errorf("no user cookie")
+	}
+	user, ok := verifySession(cookie.Value)
+	if !ok {
+		return 0, fmt.Errorf("invalid session signature")
+	}
+	clientIDFloat, ok := user["id"].(float64)
+	if !ok {
+		return 0, fmt.Errorf("invalid user ID type")
+	}
+	sessionClientID := int(clientIDFloat)
 
-	if clientIDStr == "" {
-		cookie, err := r.Cookie("user")
-		if err != nil {
-			return 0, fmt.Errorf("no user cookie")
+	if clientIDStr := r.URL.Query().Get("client_id"); clientIDStr != "" {
+		role, _ := user["role"].(string)
+		if role != "admin" {
+			return 0, fmt.Errorf("forbidden: client_id override is admin-only")
 		}
-
-		userJSON, err := base64.StdEncoding.DecodeString(cookie.Value)
-		if err != nil {
-			return 0, fmt.Errorf("invalid cookie encoding")
+		clientID, err := strconv.Atoi(clientIDStr)
+		if err != nil || clientID <= 0 {
+			return 0, fmt.Errorf("invalid client ID: %s", clientIDStr)
 		}
-
-		var user map[string]interface{}
-		if err := json.Unmarshal(userJSON, &user); err != nil {
-			return 0, fmt.Errorf("invalid user JSON")
-		}
-
-		clientIDFloat, ok := user["id"].(float64)
-		if !ok {
-			return 0, fmt.Errorf("invalid user ID type")
-		}
-		clientIDStr = fmt.Sprintf("%d", int(clientIDFloat))
+		return clientID, nil
 	}
 
-	clientID, err := strconv.Atoi(clientIDStr)
-	if err != nil || clientID <= 0 {
-		return 0, fmt.Errorf("invalid client ID: %s", clientIDStr)
+	if sessionClientID <= 0 {
+		return 0, fmt.Errorf("invalid session client ID")
 	}
-
-	return clientID, nil
+	return sessionClientID, nil
 }
 
-//middleware для проверки авторизации: извлечение пользователя из куки и добавление в контекст запроса
+//middleware для проверки авторизации: проверка подписи куки и добавление пользователя в контекст
 func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("user")
@@ -272,19 +317,11 @@ func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-
-		userJSON, err := base64.StdEncoding.DecodeString(cookie.Value)
-		if err != nil {
+		user, ok := verifySession(cookie.Value)
+		if !ok {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-
-		var user map[string]interface{}
-		if err := json.Unmarshal(userJSON, &user); err != nil {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
-			return
-		}
-
 		ctx := context.WithValue(r.Context(), "user", user)
 		next(w, r.WithContext(ctx))
 	}
@@ -314,8 +351,8 @@ func initDatabase() error {
 	dbHost := getEnv("DB_HOST", "localhost")
 	dbPort := getEnv("DB_PORT", "5432")
 	dbUser := getEnv("DB_USER", "postgres")
-	dbPassword := getEnv("DB_PASSWORD", "OmegaBloody13")
-	dbName := getEnv("DB_NAME", "fraud_return_db")
+	dbPassword := getEnv("DB_PASSWORD", "postgres")
+	dbName := getEnv("DB_NAME", "fraudreturn")
 
 	connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
 		dbHost, dbPort, dbUser, dbPassword, dbName)
@@ -554,34 +591,6 @@ func GetStats() (map[string]interface{}, error) {
 }
 
 //функция сохранения данных возврата в таблицу returns
-func SaveReturnToDB(form FormData) error {
-	if db == nil {
-		return fmt.Errorf("база данных не подключена")
-	}
-
-	if form.OrderID <= 0 || form.ClientID <= 0 {
-		return nil
-	}
-
-	query := `INSERT INTO returns (order_id, client_id, days_since_purchase,
-                has_receipt, tags_removed, missing_components,
-                return_channel, claimed_reason, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`
-
-	_, err := db.Exec(query,
-		form.OrderID,
-		form.ClientID,
-		form.DaysSincePurchase,
-		form.HasReceipt,
-		form.TagsRemoved,
-		form.MissingComponents,
-		form.ReturnChannel,
-		form.ClaimedReason,
-	)
-
-	return err
-}
-
 //функция сохранения результата проверки в таблицу check_history с сериализацией топ-факторов в массив
 func SaveCheckHistory(result ResultData) error {
 	if db == nil {
@@ -1718,9 +1727,7 @@ func checkHandler(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[WARN] %v", err)
 		}
 
-		if form.OrderID > 0 && form.ClientID > 0 {
-			SaveReturnToDB(form)
-		}
+		//проверка риска не создаёт запись возврата: возвраты создаются только клиентским потоком
 
 		result := calculateRisk(form)
 		if result.OrderID > 0 && result.ClientID > 0 {
@@ -1789,12 +1796,16 @@ func usersPage(w http.ResponseWriter, r *http.Request) {
 func calculateRisk(f FormData) ResultData {
 	log.Printf("[DEBUG] FormData: %+v", f)
 
-	score, mlFeatures, err := predictRiskWithFeatures(f)
+	score, decision, mlFeatures, err := predictRiskWithFeatures(f)
+	scoreSource := "model"
 
 	if err != nil {
-		log.Printf("⚠️ Python ONNX ошибка: %v, используем заглушку", err)
+		//fail-safe: если ML недоступен, не одобряем автоматически, а отправляем на ручную проверку
+		log.Printf("⚠️ ML-модель недоступна: %v — fallback на правила, решение REVIEW", err)
 		score = calculateRiskFallback(f)
+		decision = "REVIEW"
 		mlFeatures = []FeatureExplanation{}
+		scoreSource = "rules"
 	}
 
 	if score < 0 {
@@ -1804,17 +1815,19 @@ func calculateRisk(f FormData) ResultData {
 		score = 1
 	}
 
-	if db != nil && f.ClientID > 0 {
-		enrichedScore, _ := enrichRiskFromDB(f.ClientID, float64(score))
-		score = float32(enrichedScore)
+	//решение принимает Python по единой cost-политике (fraudcore.policy);
+	//Go только отображает его. Правила поверх модели не добавляются (нет двойного учёта).
+	level, class, recommendation := riskLevelFromDecision(decision)
+	if scoreSource == "rules" {
+		level, class = "Средний", "medium"
+		recommendation = "⚠️ ML-модель недоступна — требуется ручная проверка оператором"
 	}
-
-	level, class, recommendation := getRiskLevel(score)
 
 	normalizedFeatures := normalizeContributions(mlFeatures)
 	factors := getRiskFactors(f, normalizedFeatures)
 
-	log.Printf("[INFO] Final score: %.4f, Level: %s, Factors: %v", score, level, factors)
+	log.Printf("[INFO] Final score: %.4f, Decision: %s, Level: %s, Source: %s, Factors: %v",
+		score, decision, level, scoreSource, factors)
 
 	return ResultData{
 		FormData:         f,
@@ -1828,6 +1841,20 @@ func calculateRisk(f FormData) ResultData {
 		RiskPercent:      int(float64(score) * 100),
 		OrderID:          f.OrderID,
 		ClientID:         f.ClientID,
+		ScoreSource:      scoreSource,
+		Decision:         decision,
+	}
+}
+
+//riskLevelFromDecision — отображение решения политики (APPROVE/REVIEW/BLOCK) в уровень риска UI
+func riskLevelFromDecision(decision string) (string, string, string) {
+	switch decision {
+	case "BLOCK":
+		return "Высокий", "high", "❌ Отклонить возврат: высокий риск мошенничества"
+	case "REVIEW":
+		return "Средний", "medium", "⚠️ Требуется проверка оператором"
+	default:
+		return "Низкий", "low", "✅ Автоматическое одобрение возврата"
 	}
 }
 
@@ -2060,83 +2087,6 @@ func getRiskLevel(score float32) (string, string, string) {
 	return "Высокий", "high", "❌ Требуется ручная верификация"
 }
 
-//функция подготовки признаков для ml-модели: нормализация, кодирование категорий и бинарных флагов
-func prepareFeatures(f FormData) []float32 {
-	features := make([]float32, 48)
-	features[0] = float32(f.AccountAgeDays) / 730.0
-	features[1] = float32(f.TotalOrders) / 100.0
-	features[2] = float32(f.TotalReturns) / 50.0
-	features[3] = float32(f.ReturnRate) / 100.0
-	features[4] = float32(f.OrderAmount) / 200000.0
-
-	catMap := map[string]float32{"electronics": 0, "clothing": 1, "cosmetics": 2, "books": 3, "sports": 4, "home": 5}
-	features[5] = catMap[f.Category]
-
-	features[6] = b2f(f.OrderAmount > 30000)
-	features[7] = b2f(f.IsWeekend)
-	features[8] = b2f(f.AddressMatch)
-	features[9] = b2f(f.DeviceNew)
-	features[10] = b2f(f.HasReceipt)
-
-	reasonMap := map[string]float32{"defect": 2, "size": 0, "color": 1, "quality": 2, "changed_mind": 1, "other": 14}
-	features[11] = reasonMap[f.ClaimedReason]
-
-	features[12] = float32(f.DiscountPercent) / 50.0
-	features[13] = b2f(f.PromoCodeUsed)
-	features[14] = b2f(f.FirstOrderDiscountAbuse)
-	features[15] = b2f(f.Category == "electronics")
-	features[16] = float32(f.ItemsInOrder) / 10.0
-
-	features[17] = float32(f.PaymentMethodRisk)
-	features[18] = b2f(f.ChargebackHistory90d)
-	features[19] = b2f(f.CardBinCountryMismatch)
-	features[20] = float32(f.ShippingRegionRisk)
-	features[21] = float32(f.DeliveryAddressType) / 2.0
-	features[22] = float32(f.DistanceFromRegistration) / 2000.0
-
-	features[23] = float32(f.OrderHour) / 23.0
-	features[24] = b2f(f.OrderTimeNight)
-
-	features[25] = float32(f.IPVelocity24h) / 20.0
-	features[26] = float32(f.IPVelocity7d) / 50.0
-	features[27] = float32(f.AccountsPerIP) / 10.0
-	features[28] = float32(f.AccountsPerPhone) / 10.0
-	features[29] = float32(f.AccountsPerDevice) / 10.0
-
-	features[30] = b2f(f.DeviceIsEmulator)
-	features[31] = float32(f.DeviceTrustScore)
-	features[32] = float32(f.IPTrustScore)
-
-	features[33] = float32(f.AvgOrderAmount) / 200000.0
-	features[34] = float32(f.ReturnRate30d)
-
-	features[35] = float32(f.RefundVelocity7d) / 10.0
-	features[36] = float32(f.RefundVelocity30d) / 20.0
-	features[37] = float32(f.SupportTickets30d) / 10.0
-	features[38] = float32(f.ReviewCount30d) / 20.0
-
-	features[39] = b2f(f.NegativeReviewCluster)
-	features[40] = b2f(f.ThreatLanguageDetected)
-	features[41] = b2f(f.LegalClaimThreat)
-
-	features[42] = float32(f.ShippingRegionRisk)
-	features[43] = float32(f.DistanceFromRegistration) / 2000.0
-	features[44] = b2f(f.CardBinCountryMismatch)
-	features[45] = b2f(f.ChargebackHistory90d)
-	features[46] = b2f(f.ThreatLanguageDetected)
-	features[47] = b2f(f.LegalClaimThreat)
-
-	return features
-}
-
-//вспомогательная функция конвертации bool в float32 для подготовки признаков
-func b2f(b bool) float32 {
-	if b {
-		return 1.0
-	}
-	return 0.0
-}
-
 //функция расчета риска на основе эвристических правил: фоллбэк при недоступности ml-модели
 func calculateRiskFallback(f FormData) float32 {
 	score := 0.0
@@ -2200,7 +2150,7 @@ func calculateRiskFallback(f FormData) float32 {
 //url fastapi-сервиса для взаимодействия с python-моделями
 var fastAPIURL = "http://localhost:8000"
 
-//функция вызова fastapi-эндпоинтов: маршалинг запроса, отправка, обработка ответа
+//функция вызова fastapi-эндпоинтов: маршалинг запроса, отправка с internal-токеном, обработка ответа
 func callFastAPI(endpoint string, payload interface{}, result interface{}) error {
 	url := fastAPIURL + endpoint
 	jsonData, err := json.Marshal(payload)
@@ -2208,8 +2158,17 @@ func callFastAPI(endpoint string, payload interface{}, result interface{}) error
 		return fmt.Errorf("ошибка маршалинга JSON: %v", err)
 	}
 
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("ошибка создания запроса: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if internalAPIToken != "" {
+		req.Header.Set("X-Internal-Token", internalAPIToken)
+	}
+
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("ошибка запроса к FastAPI: %v", err)
 	}
@@ -2324,8 +2283,8 @@ func loadModel(modelPath string) error {
 	return nil
 }
 
-//функция предсказания риска с получением топ-признаков через fastapi-эндпоинт
-func predictRiskWithFeatures(f FormData) (float32, []FeatureExplanation, error) {
+//функция предсказания риска с получением решения политики и топ-признаков через fastapi-эндпоинт
+func predictRiskWithFeatures(f FormData) (float32, string, []FeatureExplanation, error) {
 	payload := FastAPIFraudPayloadRequest{
 		ClientID: f.ClientID, OrderID: f.OrderID, ReturnID: 0,
 		AccountAgeDays: f.AccountAgeDays, TotalOrders: f.TotalOrders,
@@ -2351,27 +2310,25 @@ func predictRiskWithFeatures(f FormData) (float32, []FeatureExplanation, error) 
 	err := callFastAPI("/api/predict-fraud-payload", payload, &resp)
 	if err != nil {
 		log.Printf("[ERROR] FastAPI predict error: %v", err)
-		return 0, []FeatureExplanation{}, err
+		return 0, "", []FeatureExplanation{}, err
 	}
 	if !resp.Success {
-		return 0, []FeatureExplanation{}, fmt.Errorf("%s", resp.Error)
+		return 0, "", []FeatureExplanation{}, fmt.Errorf("%s", resp.Error)
 	}
 
 	score := resp.CombinedScore
-	if score == 0 {
+	if score == 0 && resp.ProbabilityFraud != 0 {
 		score = resp.ProbabilityFraud
 	}
+	decision := resp.Decision
+	if decision == "" {
+		decision = "REVIEW"
+	}
 
-	log.Printf("[INFO] v4 prediction: combined=%.4f, prob=%.4f, decision=%s, features=%d",
-		resp.CombinedScore, resp.ProbabilityFraud, resp.Decision, len(resp.TopFeatures))
+	log.Printf("[INFO] v6 prediction: prob=%.4f, decision=%s, features=%d",
+		resp.ProbabilityFraud, decision, len(resp.TopFeatures))
 
-	return float32(score), resp.TopFeatures, nil
-}
-
-//обертка для predictRiskWithFeatures без возврата признаков
-func predictRisk(f FormData) (float32, error) {
-	score, _, err := predictRiskWithFeatures(f)
-	return score, err
+	return float32(score), decision, resp.TopFeatures, nil
 }
 
 //вспомогательные функции парсинга строковых значений в числовые и булевы типы
@@ -2510,8 +2467,7 @@ func apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password))
-	if passwordHash != req.Password {
+	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)); err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Неверный логин или пароль"})
 		return
@@ -2519,11 +2475,11 @@ func apiLogin(w http.ResponseWriter, r *http.Request) {
 
 	userData := map[string]interface{}{"id": foundUser.ID, "login": foundUser.Login, "role": foundUser.Role}
 	userJSON, _ := json.Marshal(userData)
-	encodedUser := base64.StdEncoding.EncodeToString(userJSON)
+	encodedUser := signSession(userJSON)
 
 	http.SetCookie(w, &http.Cookie{
 		Name: "user", Value: encodedUser, Path: "/", MaxAge: 86400,
-		HttpOnly: false, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 
 	json.NewEncoder(w).Encode(map[string]interface{}{"user": userData})
@@ -2547,33 +2503,21 @@ func apiLogout(w http.ResponseWriter, r *http.Request) {
 
 	http.SetCookie(w, &http.Cookie{
 		Name: "user", Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: false, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
 }
 
-//api-обработчик для получения заказов клиента с автоопределением client_id из куки или параметров
+//api-обработчик для получения заказов клиента: client_id берётся из сессии (или админ-override)
 func apiGetClientOrders(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w, r)
 	applyJSONHeaders(w)
 
-	clientIDStr := r.URL.Query().Get("client_id")
-
-	if clientIDStr == "" {
-		clientID, err := getClientIDFromRequest(r)
-		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]interface{}{"error": "Unauthorized: " + err.Error()})
-			return
-		}
-		clientIDStr = fmt.Sprintf("%d", clientID)
-	}
-
-	clientID, err := strconv.Atoi(clientIDStr)
+	clientID, err := getClientIDFromRequest(r)
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Invalid client ID"})
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]interface{}{"error": "Unauthorized: " + err.Error()})
 		return
 	}
 
@@ -2814,20 +2758,28 @@ func apiPredictFraudV4(w http.ResponseWriter, r *http.Request) {
 	fastAPIURL := "http://localhost:8000/api/predict-fraud-payload"
 	jsonData, _ := json.Marshal(fraudPayload)
 
+	httpReq, _ := http.NewRequest(http.MethodPost, fastAPIURL, bytes.NewBuffer(jsonData))
+	httpReq.Header.Set("Content-Type", "application/json")
+	if internalAPIToken != "" {
+		httpReq.Header.Set("X-Internal-Token", internalAPIToken)
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Post(fastAPIURL, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := client.Do(httpReq)
 	if err != nil {
-		log.Printf("⚠️ FastAPI unavailable, using fallback: %v", err)
+		//fail-safe: ML недоступен → ручная проверка, а не автоматическое одобрение
+		log.Printf("⚠️ FastAPI unavailable, fail-safe → REVIEW: %v", err)
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success":           true,
+			"fallback":          true,
+			"score_source":      "rules",
 			"return_id":         returnID,
-			"probability_fraud": 0.25,
-			"anomaly_score":     0.18,
+			"probability_fraud": 0.5,
+			"anomaly_score":     0.0,
 			"is_anomaly":        false,
-			"combined_score":    0.25,
-			"decision":          "approve",
-			"risk_level":        "low",
-			"recommendation":    "Возврат можно одобрить",
+			"combined_score":    0.5,
+			"decision":          "review",
+			"risk_level":        "medium",
+			"recommendation":    "ML-модель недоступна — требуется ручная проверка",
 		})
 		return
 	}
@@ -2845,14 +2797,16 @@ func apiPredictFraudV4(w http.ResponseWriter, r *http.Request) {
 		log.Printf("⚠️ FastAPI returned status %d: %s", resp.StatusCode, string(body))
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success":           true,
+			"fallback":          true,
+			"score_source":      "rules",
 			"return_id":         returnID,
-			"probability_fraud": 0.30,
-			"anomaly_score":     0.20,
+			"probability_fraud": 0.5,
+			"anomaly_score":     0.0,
 			"is_anomaly":        false,
-			"combined_score":    0.30,
+			"combined_score":    0.5,
 			"decision":          "review",
 			"risk_level":        "medium",
-			"recommendation":    "Требуется дополнительная проверка",
+			"recommendation":    "ML-модель недоступна — требуется ручная проверка",
 		})
 		return
 	}
@@ -3012,18 +2966,21 @@ func apiHandleDecision(w http.ResponseWriter, r *http.Request) {
                 WHERE check_id = $2 AND order_id = $3
             `, req.Decision, req.CheckID, req.OrderID)
 		} else {
+			level, class, recommendation := getRiskLevel(float32(req.RiskScore))
 			_, err = db.Exec(`
                 INSERT INTO check_history 
-                (order_id, client_id, order_amount, risk_score, decision, checked_at)
-                VALUES ($1, $2, $3, $4, $5, NOW())
-            `, req.OrderID, req.ClientID, req.OrderAmount, req.RiskScore, req.Decision)
+                (order_id, client_id, order_amount, risk_score, risk_level, risk_class, recommendation, decision, checked_at, decided_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+            `, req.OrderID, req.ClientID, req.OrderAmount, req.RiskScore, level, class, recommendation, req.Decision)
 		}
 
 		if err != nil {
 			log.Printf("⚠️ Ошибка сохранения решения: %v", err)
-		} else {
-			log.Printf("✅ Решение сохранено в БД")
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Не удалось сохранить решение"})
+			return
 		}
+		log.Printf("✅ Решение сохранено в БД")
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -3138,7 +3095,10 @@ func resultPage(w http.ResponseWriter, r *http.Request) {
 //точка входа приложения: инициализация, загрузка моделей, подключение к БД, регистрация маршрутов и запуск сервера
 func main() {
 	pythonModelLoaded = false
-	go startFastAPIService()
+	//в Docker ML-сервис запускает entrypoint.sh; локально Go может запустить его сам (START_ML_SERVICE=true)
+	if getEnv("START_ML_SERVICE", "true") == "true" {
+		go startFastAPIService()
+	}
 
 	execDir, err := os.Getwd()
 	log.Println("[INFO] Ожидание запуска FastAPI сервиса...")
@@ -3148,7 +3108,7 @@ func main() {
 		log.Fatalf("Не удалось получить рабочую директорию: %v", err)
 	}
 
-	modelPath := filepath.Join(execDir, "models", "fraud_model_v4_27patterns.onnx")
+	modelPath := filepath.Join(execDir, "models", "v6", "fraud_model_v6.onnx")
 	if err := loadModel(modelPath); err != nil {
 		log.Printf("⚠️ Не удалось загрузить модель: %v", err)
 		pythonModelLoaded = false
@@ -3179,12 +3139,12 @@ func main() {
 	http.HandleFunc("/api/client/returns", authMiddleware(apiClientReturnsHandler))
 	http.HandleFunc("/api/client/", authMiddleware(apiGetClient))
 
-	http.HandleFunc("/api/order/", apiGetOrder)
-	http.HandleFunc("/api/orders", apiGetOrders)
+	http.HandleFunc("/api/order/", requireAdmin(apiGetOrder))
+	http.HandleFunc("/api/orders", requireAdmin(apiGetOrders))
 
-	http.HandleFunc("/api/users", apiGetUsers)
-	http.HandleFunc("/api/users/", apiGetUserDetail)
-	http.HandleFunc("/api/search/users", apiSearchUsers)
+	http.HandleFunc("/api/users", requireAdmin(apiGetUsers))
+	http.HandleFunc("/api/users/", requireAdmin(apiGetUserDetail))
+	http.HandleFunc("/api/search/users", requireAdmin(apiSearchUsers))
 
 	http.HandleFunc("/api/history", requireAdmin(apiGetHistory))
 	http.HandleFunc("/api/history/", requireAdmin(apiGetHistoryItem))
@@ -3261,19 +3221,12 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	decodedUser, err := base64.StdEncoding.DecodeString(cookie.Value)
-	if err != nil {
+	userData, ok := verifySession(cookie.Value)
+	if !ok {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	var userData struct {
-		Role string `json:"role"`
-	}
-	if err := json.Unmarshal(decodedUser, &userData); err != nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	if userData.Role == "admin" {
+	if role, _ := userData["role"].(string); role == "admin" {
 		http.Redirect(w, r, "/admin/profile", http.StatusSeeOther)
 	} else {
 		http.Redirect(w, r, "/client/profile", http.StatusSeeOther)

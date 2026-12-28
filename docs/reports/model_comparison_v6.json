@@ -1,0 +1,168 @@
+{
+  "results": {
+    "catboost_base (без графа)": {
+      "pr_auc": 0.9762770541393838,
+      "roc_auc": 0.9884545122396786,
+      "brier": 0.02518460128049929,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.75,
+        "recall": 0.9882352941176471,
+        "fpr": 0.17391304347826086,
+        "tp": 84,
+        "fp": 28,
+        "fn": 1,
+        "review": 1,
+        "expected_cost": 2600
+      },
+      "pr_auc_val": 0.9853917109613313
+    },
+    "catboost_graph": {
+      "pr_auc": 0.9822150155462553,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.027799175743701842,
+      "recall_at_fpr1": 0.9176470588235294,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7777777777777778,
+        "recall": 0.9882352941176471,
+        "fpr": 0.14906832298136646,
+        "tp": 84,
+        "fp": 24,
+        "fn": 1,
+        "review": 0,
+        "expected_cost": 2150
+      },
+      "pr_auc_val": 0.9833099333099333
+    },
+    "logreg": {
+      "pr_auc": 0.9832843137254902,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.020263291332984976,
+      "recall_at_fpr1": 0.9764705882352941,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.83,
+        "recall": 0.9764705882352941,
+        "fpr": 0.10559006211180125,
+        "tp": 83,
+        "fp": 17,
+        "fn": 2,
+        "review": 4,
+        "expected_cost": 2575
+      },
+      "pr_auc_val": 0.984109051318736
+    },
+    "mlp": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
+    },
+    "ensemble (cb+mlp+lr)": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
+    }
+  },
+  "ensemble_weights": {
+    "catboost": 0.0,
+    "mlp": 1.0,
+    "logreg": 0.0
+  },
+  "top_features": [
+    [
+      "customer_return_rate",
+      25.41
+    ],
+    [
+      "items_in_order",
+      9.49
+    ],
+    [
+      "accounts_per_phone",
+      7.5
+    ],
+    [
+      "total_purchases",
+      7.24
+    ],
+    [
+      "accounts_per_device",
+      4.84
+    ],
+    [
+      "receipt_provided",
+      4.25
+    ],
+    [
+      "discount_percent",
+      3.27
+    ],
+    [
+      "total_returns",
+      3.22
+    ],
+    [
+      "avg_order_amount",
+      3.14
+    ],
+    [
+      "ip_velocity_7d",
+      2.75
+    ],
+    [
+      "category__Одежда",
+      2.7
+    ],
+    [
+      "claimed_reason__Передумал",
+      2.69
+    ],
+    [
+      "claimed_reason__Не соответствует описанию",
+      1.79
+    ],
+    [
+      "ip_trust_score",
+      1.78
+    ],
+    [
+      "graph_component_fraud_ratio",
+      1.6
+    ]
+  ],
+  "splits": {
+    "train": 1143,
+    "val": 245,
+    "test": 246
+  },
+  "policy_threshold": 0.17647058823529413,
+  "champion": "mlp"
+}

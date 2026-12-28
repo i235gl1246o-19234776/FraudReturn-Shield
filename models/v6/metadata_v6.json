@@ -1,0 +1,373 @@
+{
+  "model_version": "v6-graph-ensemble",
+  "champion": "mlp",
+  "ensemble_weights": {
+    "catboost": 0.0,
+    "mlp": 1.0,
+    "logreg": 0.0
+  },
+  "ensemble_members": [
+    "catboost",
+    "mlp",
+    "logreg"
+  ],
+  "models": {
+    "catboost": {
+      "file": "catboost_v6.cbm"
+    },
+    "mlp": {
+      "file": "mlp_v6.pkl"
+    },
+    "logreg": {
+      "file": "logreg_v6.pkl"
+    }
+  },
+  "calibrators": {
+    "catboost": "calibrators_v6.pkl",
+    "mlp": "calibrators_v6.pkl",
+    "logreg": "calibrators_v6.pkl",
+    "ensemble": "calibrator_ensemble_v6.pkl"
+  },
+  "feature_columns": [
+    "account_age_days",
+    "total_purchases",
+    "total_returns",
+    "customer_return_rate",
+    "order_amount",
+    "high_value_flag",
+    "weekend_purchase",
+    "address_match",
+    "device_new",
+    "receipt_provided",
+    "discount_percent",
+    "promo_code_used",
+    "first_order_discount_abuse",
+    "is_electronics",
+    "items_in_order",
+    "payment_method_risk",
+    "chargeback_history_90d",
+    "card_bin_country_mismatch",
+    "shipping_region_risk",
+    "distance_from_registration_city",
+    "order_hour",
+    "order_time_night",
+    "ip_velocity_24h",
+    "ip_velocity_7d",
+    "accounts_per_ip",
+    "accounts_per_phone",
+    "accounts_per_device",
+    "device_is_emulator",
+    "device_trust_score",
+    "ip_trust_score",
+    "avg_order_amount",
+    "return_rate_30d",
+    "refund_velocity_7d",
+    "refund_velocity_30d",
+    "support_ticket_count_30d",
+    "review_count_30d",
+    "negative_review_cluster",
+    "threat_language_detected",
+    "legal_claim_threat",
+    "graph_component_size",
+    "graph_neighbors_count",
+    "graph_fraud_neighbors",
+    "graph_fraud_component",
+    "graph_component_fraud_ratio",
+    "graph_max_shared_accounts",
+    "graph_shared_entities",
+    "graph_fraud_hops2",
+    "category__Книги",
+    "category__Косметика",
+    "category__Одежда",
+    "category__Продукты питания",
+    "category__Спорттовары",
+    "category__Электроника",
+    "claimed_reason__Брак",
+    "claimed_reason__Испорченный товар",
+    "claimed_reason__Нашел дешевле",
+    "claimed_reason__Не подошёл размер",
+    "claimed_reason__Не получил товар",
+    "claimed_reason__Не пришёл товар",
+    "claimed_reason__Не работает",
+    "claimed_reason__Не соответствует описанию",
+    "claimed_reason__Не тот товар",
+    "claimed_reason__Первый заказ",
+    "claimed_reason__Передумал",
+    "claimed_reason__Потерял чек",
+    "claimed_reason__Проблема с доставкой",
+    "delivery_address_type__home",
+    "delivery_address_type__office",
+    "delivery_address_type__pickup_point"
+  ],
+  "numeric_columns": [
+    "account_age_days",
+    "total_purchases",
+    "total_returns",
+    "customer_return_rate",
+    "order_amount",
+    "high_value_flag",
+    "weekend_purchase",
+    "address_match",
+    "device_new",
+    "receipt_provided",
+    "discount_percent",
+    "promo_code_used",
+    "first_order_discount_abuse",
+    "is_electronics",
+    "items_in_order",
+    "payment_method_risk",
+    "chargeback_history_90d",
+    "card_bin_country_mismatch",
+    "shipping_region_risk",
+    "distance_from_registration_city",
+    "order_hour",
+    "order_time_night",
+    "ip_velocity_24h",
+    "ip_velocity_7d",
+    "accounts_per_ip",
+    "accounts_per_phone",
+    "accounts_per_device",
+    "device_is_emulator",
+    "device_trust_score",
+    "ip_trust_score",
+    "avg_order_amount",
+    "return_rate_30d",
+    "refund_velocity_7d",
+    "refund_velocity_30d",
+    "support_ticket_count_30d",
+    "review_count_30d",
+    "negative_review_cluster",
+    "threat_language_detected",
+    "legal_claim_threat",
+    "graph_component_size",
+    "graph_neighbors_count",
+    "graph_fraud_neighbors",
+    "graph_fraud_component",
+    "graph_component_fraud_ratio",
+    "graph_max_shared_accounts",
+    "graph_shared_entities",
+    "graph_fraud_hops2"
+  ],
+  "base_numeric_columns": [
+    "account_age_days",
+    "total_purchases",
+    "total_returns",
+    "customer_return_rate",
+    "order_amount",
+    "high_value_flag",
+    "weekend_purchase",
+    "address_match",
+    "device_new",
+    "receipt_provided",
+    "discount_percent",
+    "promo_code_used",
+    "first_order_discount_abuse",
+    "is_electronics",
+    "items_in_order",
+    "payment_method_risk",
+    "chargeback_history_90d",
+    "card_bin_country_mismatch",
+    "shipping_region_risk",
+    "distance_from_registration_city",
+    "order_hour",
+    "order_time_night",
+    "ip_velocity_24h",
+    "ip_velocity_7d",
+    "accounts_per_ip",
+    "accounts_per_phone",
+    "accounts_per_device",
+    "device_is_emulator",
+    "device_trust_score",
+    "ip_trust_score",
+    "avg_order_amount",
+    "return_rate_30d",
+    "refund_velocity_7d",
+    "refund_velocity_30d",
+    "support_ticket_count_30d",
+    "review_count_30d",
+    "negative_review_cluster",
+    "threat_language_detected",
+    "legal_claim_threat"
+  ],
+  "graph_features": [
+    "graph_component_size",
+    "graph_neighbors_count",
+    "graph_fraud_neighbors",
+    "graph_fraud_component",
+    "graph_component_fraud_ratio",
+    "graph_max_shared_accounts",
+    "graph_shared_entities",
+    "graph_fraud_hops2"
+  ],
+  "categorical_features": [
+    "category",
+    "claimed_reason",
+    "delivery_address_type"
+  ],
+  "optimal_threshold": 0.17647058823529413,
+  "review_band_ratio": 0.5,
+  "anomaly_threshold": -0.530704602932797,
+  "fp_cost": 75,
+  "fn_cost": 350,
+  "model_comparison": {
+    "catboost_base (без графа)": {
+      "pr_auc": 0.9762770541393838,
+      "roc_auc": 0.9884545122396786,
+      "brier": 0.02518460128049929,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.75,
+        "recall": 0.9882352941176471,
+        "fpr": 0.17391304347826086,
+        "tp": 84,
+        "fp": 28,
+        "fn": 1,
+        "review": 1,
+        "expected_cost": 2600
+      },
+      "pr_auc_val": 0.9853917109613313
+    },
+    "catboost_graph": {
+      "pr_auc": 0.9822150155462553,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.027799175743701842,
+      "recall_at_fpr1": 0.9176470588235294,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7777777777777778,
+        "recall": 0.9882352941176471,
+        "fpr": 0.14906832298136646,
+        "tp": 84,
+        "fp": 24,
+        "fn": 1,
+        "review": 0,
+        "expected_cost": 2150
+      },
+      "pr_auc_val": 0.9833099333099333
+    },
+    "logreg": {
+      "pr_auc": 0.9832843137254902,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.020263291332984976,
+      "recall_at_fpr1": 0.9764705882352941,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.83,
+        "recall": 0.9764705882352941,
+        "fpr": 0.10559006211180125,
+        "tp": 83,
+        "fp": 17,
+        "fn": 2,
+        "review": 4,
+        "expected_cost": 2575
+      },
+      "pr_auc_val": 0.984109051318736
+    },
+    "mlp": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
+    },
+    "ensemble (cb+mlp+lr)": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
+    }
+  },
+  "top_features_importance": [
+    [
+      "customer_return_rate",
+      25.41
+    ],
+    [
+      "items_in_order",
+      9.49
+    ],
+    [
+      "accounts_per_phone",
+      7.5
+    ],
+    [
+      "total_purchases",
+      7.24
+    ],
+    [
+      "accounts_per_device",
+      4.84
+    ],
+    [
+      "receipt_provided",
+      4.25
+    ],
+    [
+      "discount_percent",
+      3.27
+    ],
+    [
+      "total_returns",
+      3.22
+    ],
+    [
+      "avg_order_amount",
+      3.14
+    ],
+    [
+      "ip_velocity_7d",
+      2.75
+    ],
+    [
+      "category__Одежда",
+      2.7
+    ],
+    [
+      "claimed_reason__Передумал",
+      2.69
+    ],
+    [
+      "claimed_reason__Не соответствует описанию",
+      1.79
+    ],
+    [
+      "ip_trust_score",
+      1.78
+    ],
+    [
+      "graph_component_fraud_ratio",
+      1.6
+    ]
+  ],
+  "training_samples": 1143,
+  "validation_samples": 245,
+  "test_samples": 246,
+  "fraud_rate_train": 0.29308836395450566,
+  "fraud_rate_val": 0.3142857142857143,
+  "fraud_rate_test": 0.34552845528455284,
+  "calibration": "isotonic"
+}

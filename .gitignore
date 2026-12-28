@@ -1,0 +1,25 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Env / secrets
+.env
+.env.*
+
+# Logs / artifacts
+*.log
+logs/
+fraud_predictions*.csv
+catboost_info/
+
+# OS
+Thumbs.db
+.DS_Store

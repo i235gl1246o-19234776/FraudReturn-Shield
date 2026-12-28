@@ -30,13 +30,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Конфигурация БД
+# Конфигурация БД (из переменных окружения)
+import os
 DB_CONFIG = {
-    "dbname": "fraud_return_db",
-    "user": "postgres",
-    "password": "OmegaBloody13",
-    "host": "localhost",
-    "port": 5432
+    "dbname": os.getenv("DB_NAME", "fraudreturn"),
+    "user": os.getenv("DB_USER", "postgres"),
+    "password": os.getenv("DB_PASSWORD", "postgres"),
+    "host": os.getenv("DB_HOST", "localhost"),
+    "port": int(os.getenv("DB_PORT", "5432"))
 }
 
 CATEGORIES = ["Электроника", "Одежда", "Косметика", "Книги", "Спорттовары", "Дом и сад", "Автозапчасти",
@@ -193,7 +194,7 @@ class BaseUserGenerator:
                 INSERT INTO returns (
                     order_id, client_id, days_since_purchase, days_since_last_return,
                     return_channel, has_receipt, tags_removed, missing_components,
-                    returns_last_30d, return_rate_last_30d, refund_amount,
+                    returns_last_30d, return_rate_last_30d, claimed_reason,
                     created_at
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING return_id
@@ -208,7 +209,7 @@ class BaseUserGenerator:
                 r.get('missing_components', False),
                 r.get('returns_last_30d', 0),
                 r.get('return_rate_last_30d', 0.0),
-                r.get('refund_amount'),
+                r.get('claimed_reason', 'Не подошёл размер'),
                 r.get('created_at', self.now)
             ))
             return_ids.append(cur.fetchone()['return_id'])
