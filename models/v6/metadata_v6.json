@@ -1,9 +1,9 @@
 {
   "model_version": "v6-graph-ensemble",
-  "champion": "catboost_graph",
+  "champion": "mlp",
   "ensemble_weights": {
-    "catboost": 0.9,
-    "mlp": 0.1,
+    "catboost": 0.0,
+    "mlp": 1.0,
     "logreg": 0.0
   },
   "ensemble_members": [
@@ -83,14 +83,18 @@
     "category__Спорттовары",
     "category__Электроника",
     "claimed_reason__Брак",
+    "claimed_reason__Испорченный товар",
     "claimed_reason__Нашел дешевле",
     "claimed_reason__Не подошёл размер",
     "claimed_reason__Не получил товар",
+    "claimed_reason__Не пришёл товар",
     "claimed_reason__Не работает",
     "claimed_reason__Не соответствует описанию",
+    "claimed_reason__Не тот товар",
     "claimed_reason__Первый заказ",
     "claimed_reason__Передумал",
     "claimed_reason__Потерял чек",
+    "claimed_reason__Проблема с доставкой",
     "delivery_address_type__home",
     "delivery_address_type__office",
     "delivery_address_type__pickup_point"
@@ -202,168 +206,168 @@
   ],
   "optimal_threshold": 0.17647058823529413,
   "review_band_ratio": 0.5,
-  "anomaly_threshold": -0.5337807136564264,
+  "anomaly_threshold": -0.530704602932797,
   "fp_cost": 75,
   "fn_cost": 350,
   "model_comparison": {
     "catboost_base (без графа)": {
-      "pr_auc": 0.9733560471336454,
-      "roc_auc": 0.9926657883179621,
-      "brier": 0.020216436137958135,
-      "recall_at_fpr1": 0.9565217391304348,
+      "pr_auc": 0.9762770541393838,
+      "roc_auc": 0.9884545122396786,
+      "brier": 0.02518460128049929,
+      "recall_at_fpr1": 0.9647058823529412,
       "policy": {
         "threshold": 0.17647058823529413,
-        "precision": 0.9565217391304348,
-        "recall": 0.9565217391304348,
-        "fpr": 0.01818181818181818,
-        "tp": 66,
-        "fp": 3,
-        "fn": 3,
-        "review": 6,
-        "expected_cost": 2175
+        "precision": 0.75,
+        "recall": 0.9882352941176471,
+        "fpr": 0.17391304347826086,
+        "tp": 84,
+        "fp": 28,
+        "fn": 1,
+        "review": 1,
+        "expected_cost": 2600
       },
-      "pr_auc_val": 0.9860849230996747
+      "pr_auc_val": 0.9853917109613313
     },
     "catboost_graph": {
-      "pr_auc": 0.9853826314853515,
-      "roc_auc": 0.9938076416337285,
-      "brier": 0.018651685175494703,
-      "recall_at_fpr1": 0.9565217391304348,
+      "pr_auc": 0.9822150155462553,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.027799175743701842,
+      "recall_at_fpr1": 0.9176470588235294,
       "policy": {
         "threshold": 0.17647058823529413,
-        "precision": 0.9054054054054054,
-        "recall": 0.9710144927536232,
-        "fpr": 0.04242424242424243,
-        "tp": 67,
-        "fp": 7,
-        "fn": 2,
-        "review": 0,
-        "expected_cost": 1225
-      },
-      "pr_auc_val": 0.9832139329539054
-    },
-    "logreg": {
-      "pr_auc": 0.9719148878792471,
-      "roc_auc": 0.9924022837066315,
-      "brier": 0.02670016019655224,
-      "recall_at_fpr1": 0.8840579710144928,
-      "policy": {
-        "threshold": 0.17647058823529413,
-        "precision": 0.9166666666666666,
-        "recall": 0.9565217391304348,
-        "fpr": 0.03636363636363636,
-        "tp": 66,
-        "fp": 6,
-        "fn": 3,
-        "review": 21,
-        "expected_cost": 4650
-      },
-      "pr_auc_val": 0.985745635308665
-    },
-    "mlp": {
-      "pr_auc": 0.9587495705505814,
-      "roc_auc": 0.9878348704435661,
-      "brier": 0.036645363401798005,
-      "recall_at_fpr1": 0.927536231884058,
-      "policy": {
-        "threshold": 0.17647058823529413,
-        "precision": 0.7906976744186046,
-        "recall": 0.9855072463768116,
-        "fpr": 0.10909090909090909,
-        "tp": 68,
-        "fp": 18,
+        "precision": 0.7777777777777778,
+        "recall": 0.9882352941176471,
+        "fpr": 0.14906832298136646,
+        "tp": 84,
+        "fp": 24,
         "fn": 1,
         "review": 0,
-        "expected_cost": 1700
+        "expected_cost": 2150
       },
-      "pr_auc_val": 0.9772079772079773
+      "pr_auc_val": 0.9833099333099333
     },
-    "ensemble (cb+mlp+lr)": {
-      "pr_auc": 0.9899454347832961,
-      "roc_auc": 0.9963987703118138,
-      "brier": 0.01783767426942209,
-      "recall_at_fpr1": 0.9565217391304348,
+    "logreg": {
+      "pr_auc": 0.9832843137254902,
+      "roc_auc": 0.9889660211910851,
+      "brier": 0.020263291332984976,
+      "recall_at_fpr1": 0.9764705882352941,
       "policy": {
         "threshold": 0.17647058823529413,
-        "precision": 0.9305555555555556,
-        "recall": 0.9710144927536232,
-        "fpr": 0.030303030303030304,
-        "tp": 67,
-        "fp": 5,
+        "precision": 0.83,
+        "recall": 0.9764705882352941,
+        "fpr": 0.10559006211180125,
+        "tp": 83,
+        "fp": 17,
         "fn": 2,
-        "review": 7,
-        "expected_cost": 2125
+        "review": 4,
+        "expected_cost": 2575
       },
-      "pr_auc_val": 0.9886618538757455
+      "pr_auc_val": 0.984109051318736
+    },
+    "mlp": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
+    },
+    "ensemble (cb+mlp+lr)": {
+      "pr_auc": 0.9868498384321267,
+      "roc_auc": 0.9921081476068687,
+      "brier": 0.0379925180231433,
+      "recall_at_fpr1": 0.9647058823529412,
+      "policy": {
+        "threshold": 0.17647058823529413,
+        "precision": 0.7904761904761904,
+        "recall": 0.9764705882352941,
+        "fpr": 0.13664596273291926,
+        "tp": 83,
+        "fp": 22,
+        "fn": 2,
+        "review": 0,
+        "expected_cost": 2350
+      },
+      "pr_auc_val": 0.9846919928259971
     }
   },
   "top_features_importance": [
     [
       "customer_return_rate",
-      26.0
+      25.41
     ],
     [
       "items_in_order",
-      13.29
-    ],
-    [
-      "total_purchases",
-      7.2
+      9.49
     ],
     [
       "accounts_per_phone",
-      3.66
+      7.5
     ],
     [
-      "total_returns",
-      3.6
-    ],
-    [
-      "ip_velocity_7d",
-      3.24
-    ],
-    [
-      "avg_order_amount",
-      3.18
-    ],
-    [
-      "device_trust_score",
-      3.0
-    ],
-    [
-      "distance_from_registration_city",
-      2.74
-    ],
-    [
-      "claimed_reason__Не соответствует описанию",
-      2.28
-    ],
-    [
-      "account_age_days",
-      2.24
+      "total_purchases",
+      7.24
     ],
     [
       "accounts_per_device",
-      1.92
+      4.84
     ],
     [
-      "category__Одежда",
-      1.82
-    ],
-    [
-      "order_amount",
-      1.82
+      "receipt_provided",
+      4.25
     ],
     [
       "discount_percent",
-      1.81
+      3.27
+    ],
+    [
+      "total_returns",
+      3.22
+    ],
+    [
+      "avg_order_amount",
+      3.14
+    ],
+    [
+      "ip_velocity_7d",
+      2.75
+    ],
+    [
+      "category__Одежда",
+      2.7
+    ],
+    [
+      "claimed_reason__Передумал",
+      2.69
+    ],
+    [
+      "claimed_reason__Не соответствует описанию",
+      1.79
+    ],
+    [
+      "ip_trust_score",
+      1.78
+    ],
+    [
+      "graph_component_fraud_ratio",
+      1.6
     ]
   ],
-  "training_samples": 1089,
-  "validation_samples": 233,
-  "test_samples": 234,
-  "fraud_rate_train": 0.3342516069788797,
-  "fraud_rate_val": 0.27467811158798283,
-  "fraud_rate_test": 0.2948717948717949,
+  "training_samples": 1143,
+  "validation_samples": 245,
+  "test_samples": 246,
+  "fraud_rate_train": 0.29308836395450566,
+  "fraud_rate_val": 0.3142857142857143,
+  "fraud_rate_test": 0.34552845528455284,
   "calibration": "isotonic"
 }

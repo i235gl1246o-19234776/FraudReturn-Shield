@@ -1,6 +1,21 @@
 #Честный симулятор возвратов: повторные клиенты, общие IP/устройства, вероятностные
 #сигналы (без идеальной разделимости), таксономия меток и отложенные chargeback-метки.
 #
+#Таксономия возвратного фрода основана на статье:
+#  Zhang, D., Frei, R., Senyo, P. K., Bayer, S., Gerding, E., Wills, G. B., & Beck, A. (2023).
+#  Understanding fraudulent returns and mitigation strategies in multichannel retailing.
+#  Journal of Retailing and Consumer Services, 70, 103145.
+#  https://doi.org/10.1016/j.jretconser.2022.103145   (полный текст: docs/REFERENCES.md)
+#
+#Table 2 статьи выделяет 10 типов возвратного фрода:
+#  1 wardrobing, 2 price arbitrage (в т.ч. bricking), 3 shipping-related fraud,
+#  4 returning stolen merchandise (non-receipt / receipt fraud / receipt switching),
+#  5 employee returns fraud, 6 payment refund fraud (card / stolen card / chargeback),
+#  7 multi-channel refund fraud, 8 discount fraud, 9 damage fraud, 10 points fraud.
+#В симуляторе явно моделируются клиентские типы 1-4, 6-10 (fraud_pattern в returns);
+#employee_returns_fraud (внутренний фрод сотрудников) не моделируется — для него нужна
+#роль сотрудника, а не клиентский возврат.
+#
 #Запуск:  python -m datagen.generator --clients 1200 --seed 42
 #Данные пишутся в Postgres (схема из seed_data.py). Метки: returns.label.
 #
@@ -30,6 +45,59 @@ NOW = datetime.now()
 REGIONS = list(REGION_RISK.keys())
 CITIES = {'Moscow': (55.75, 37.62), 'SPB': (59.93, 30.33), 'South': (45.03, 38.98),
           'Siberia': (55.03, 82.92), 'FarEast': (43.12, 131.89)}
+
+#Таксономия Zhang et al. (2023), Table 2 (10 типов; employee_returns_fraud не моделируется)
+ARTICLE_FRAUD_TYPES = [
+    'wardrobing', 'price_arbitrage', 'shipping_fraud', 'returning_stolen_merchandise',
+    'employee_returns_fraud', 'payment_refund_fraud', 'multi_channel_refund',
+    'discount_fraud', 'damage_fraud', 'points_fraud',
+]
+
+#Распределение типов по видам мошенников (friendly = одиночный, ring = организованная группа)
+FRAUD_PATTERNS_BY_KIND = {
+    'friendly': {
+        'wardrobing': 0.30, 'damage_fraud': 0.16, 'returning_stolen_merchandise': 0.12,
+        'shipping_fraud': 0.10, 'price_arbitrage': 0.10, 'discount_fraud': 0.10,
+        'payment_refund_fraud': 0.08, 'points_fraud': 0.04,
+    },
+    'ring': {
+        'price_arbitrage': 0.22, 'discount_fraud': 0.18, 'multi_channel_refund': 0.16,
+        'payment_refund_fraud': 0.15, 'shipping_fraud': 0.10,
+        'returning_stolen_merchandise': 0.10, 'wardrobing': 0.05, 'points_fraud': 0.04,
+    },
+}
+
+#Сигналы паттернов (все вероятностные, с пересечением с легитимным поведением).
+#reasons — из CLAIMED_REASONS; channel — из RETURN_CHANNELS; cb — вероятность chargeback.
+PATTERN_SIGNALS = {
+    'wardrobing': dict(
+        reasons=[('Не подошёл размер', 0.75), ('Передумал', 0.25)], days=(3, 12),
+        receipt=0.88, tags=0.70, missing=0.15, channel=('pickup_point', 'courier', 'store'), cb=0.10),
+    'price_arbitrage': dict(
+        reasons=[('Брак', 0.40), ('Не работает', 0.35), ('Не тот товар', 0.25)], days=(1, 4),
+        receipt=0.55, tags=0.35, missing=0.70, channel=('online', 'pickup_point'), cb=0.30),
+    'shipping_fraud': dict(
+        reasons=[('Не получил товар', 0.70), ('Не пришёл товар', 0.30)], days=(0, 3),
+        receipt=0.35, tags=0.15, missing=0.10, channel=('online',), cb=0.35),
+    'returning_stolen_merchandise': dict(
+        reasons=[('Потерял чек', 0.60), ('Не тот товар', 0.20), ('Не пришёл товар', 0.20)],
+        days=(1, 20), receipt=0.15, tags=0.30, missing=0.35, channel=('store', 'pickup_point'), cb=0.15),
+    'payment_refund_fraud': dict(
+        reasons=[('Не получил товар', 0.50), ('Брак', 0.30), ('Не работает', 0.20)], days=(0, 5),
+        receipt=0.50, tags=0.25, missing=0.30, channel=('online',), cb=0.65),
+    'multi_channel_refund': dict(
+        reasons=[('Проблема с доставкой', 0.50), ('Не получил товар', 0.50)], days=(1, 5),
+        receipt=0.60, tags=0.20, missing=0.20, channel=('online', 'store', 'courier', 'pickup_point'), cb=0.25),
+    'discount_fraud': dict(
+        reasons=[('Первый заказ', 0.50), ('Нашел дешевле', 0.50)], days=(2, 10),
+        receipt=0.70, tags=0.15, missing=0.10, channel=('online', 'pickup_point'), cb=0.15),
+    'damage_fraud': dict(
+        reasons=[('Брак', 0.60), ('Испорченный товар', 0.40)], days=(3, 20),
+        receipt=0.80, tags=0.45, missing=0.40, channel=('online', 'pickup_point'), cb=0.15),
+    'points_fraud': dict(
+        reasons=[('Передумал', 0.60), ('Не подошёл размер', 0.40)], days=(2, 15),
+        receipt=0.30, tags=0.25, missing=0.10, channel=('store',), cb=0.10),
+}
 
 
 def haversine(lat1, lon1, lat2, lon2):
@@ -189,54 +257,58 @@ class ReturnFraudSimulator:
         p_return = {'normal': 0.08, 'friendly': 0.45, 'ring': 0.75}[kind]
         if self.rng.random() > p_return:
             return
-        days = {'normal': int(self.rng.gauss(14, 5)),
-                'friendly': self.rng.randint(3, 12),
-                'ring': self.rng.randint(0, 3)}[kind]
+
+        pattern = None
+        if kind == 'normal':
+            days = max(0, min(30, int(self.rng.gauss(14, 5))))
+            reason = self.rng.choices(
+                ['Не подошёл размер', 'Передумал', 'Брак', 'Не соответствует описанию', 'Нашел дешевле'],
+                weights=[0.35, 0.30, 0.15, 0.12, 0.08])[0]
+            receipt, tags, missing = self.rng.random() < 0.95, self.rng.random() < 0.03, self.rng.random() < 0.02
+            channel = self.rng.choice(RETURN_CHANNELS)
+            label, source, p_cb = 'legit', 'generator', 0.0
+        else:
+            weights = dict(FRAUD_PATTERNS_BY_KIND[kind])
+            if kind == 'friendly' and order['product_category'] == 'Одежда':
+                weights['wardrobing'] *= 2.2  # wardrobing — прежде всего одежда
+            pattern = self.rng.choices(list(weights), weights=list(weights.values()))[0]
+            sig = PATTERN_SIGNALS[pattern]
+            if pattern == 'discount_fraud' and order['order_amount'] > 0:
+                #скидка «первого заказа»/акционная — часть схемы discount fraud
+                order['discount_amount'] = round(max(
+                    order['discount_amount'], order['order_amount'] * self.rng.uniform(0.22, 0.45)), 2)
+            days = self.rng.randint(*sig['days'])
+            reason = self.rng.choices([r for r, _ in sig['reasons']],
+                                      weights=[w for _, w in sig['reasons']])[0]
+            receipt = self.rng.random() < sig['receipt']
+            tags = self.rng.random() < sig['tags']
+            missing = self.rng.random() < sig['missing']
+            channel = self.rng.choice(sig['channel'])
+            label = 'friendly_fraud' if kind == 'friendly' else 'organized_fraud'
+            source, p_cb = 'generator', sig['cb']
+            if self.rng.random() < (0.35 if kind == 'friendly' else 0.30):
+                label, source = 'unknown', None   # не выявлен
+
         days = max(0, min(30, days))
         created = order['order_timestamp'] + timedelta(days=days, hours=self.rng.randint(0, 23))
         if created > NOW:
             return
 
-        if kind == 'normal':
-            reason = self.rng.choices(
-                ['Не подошёл размер', 'Передумал', 'Брак', 'Не соответствует описанию', 'Нашел дешевле'],
-                weights=[0.35, 0.30, 0.15, 0.12, 0.08])[0]
-            receipt, tags, missing = self.rng.random() < 0.95, self.rng.random() < 0.03, self.rng.random() < 0.02
-            label, source = 'legit', 'generator'
-        elif kind == 'friendly':
-            reason = self.rng.choices(['Не подошёл размер', 'Брак', 'Передумал'],
-                                      weights=[0.55, 0.30, 0.15])[0]
-            receipt = self.rng.random() < 0.85
-            tags = self.rng.random() < 0.55       # wardrobing: бирки срезаны
-            missing = self.rng.random() < 0.25
-            label, source = 'friendly_fraud', 'generator'
-            if self.rng.random() < 0.35:
-                label, source = 'unknown', None   # не выявлен
-        else:
-            reason = self.rng.choices(['Не получил товар', 'Брак', 'Не работает', 'Первый заказ', 'Потерял чек'],
-                                      weights=[0.30, 0.25, 0.20, 0.15, 0.10])[0]
-            receipt = self.rng.random() < 0.45
-            tags = self.rng.random() < 0.4
-            missing = self.rng.random() < 0.45
-            label, source = 'organized_fraud', 'generator'
-            if self.rng.random() < 0.30:
-                label, source = 'unknown', None
-
         ret = {
             'return_id': rid, 'order_id': order['order_id'], 'client_id': client['client_id'],
             'days_since_purchase': days,
-            'return_channel': self.rng.choice(RETURN_CHANNELS),
+            'return_channel': channel,
             'has_receipt': receipt, 'tags_removed': tags, 'missing_components': missing,
             'claimed_reason': reason, 'created_at': created,
             'label': label, 'label_source': source,
             'labeled_at': created if source else None,
+            'fraud_pattern': pattern,
             'returns_last_30d': 0, 'return_rate_last_30d': 0, 'days_since_last_return': 999,
         }
         self.returns.append(ret)
 
         #отложенная метка: chargeback через 30-90 дней (если успел прийти)
-        if label in ('friendly_fraud', 'organized_fraud'):
-            p_cb = 0.12 if label == 'friendly_fraud' else 0.35
+        if label in ('friendly_fraud', 'organized_fraud') and p_cb > 0:
             if self.rng.random() < p_cb:
                 cb_date = created + timedelta(days=self.rng.randint(30, 90))
                 if cb_date <= NOW:
@@ -250,8 +322,7 @@ class ReturnFraudSimulator:
                         'confirmed_fraud', 'chargeback', cb_date
 
         #тикеты и отзывы (вероятностные сигналы, не детерминированные)
-        p_ticket = {'normal': 0.05, 'friendly': 0.25, 'ring': 0.30}[kind]
-        if self.rng.random() < p_ticket:
+        if self.rng.random() < {'normal': 0.05, 'friendly': 0.25, 'ring': 0.30}[kind]:
             threat = self.rng.random() < (0.25 if kind != 'normal' else 0.02)
             legal = self.rng.random() < (0.30 if kind == 'ring' else 0.03)
             self.tickets.append({
@@ -262,8 +333,7 @@ class ReturnFraudSimulator:
                 'threat_language_detected': threat, 'legal_claim_threat': legal,
                 'created_at': created + timedelta(hours=self.rng.randint(1, 72)),
             })
-        p_review = {'normal': 0.20, 'friendly': 0.35, 'ring': 0.40}[kind]
-        if self.rng.random() < p_review:
+        if self.rng.random() < {'normal': 0.20, 'friendly': 0.35, 'ring': 0.40}[kind]:
             rating = self.rng.randint(1, 2) if kind != 'normal' and self.rng.random() < 0.7 \
                 else self.rng.randint(3, 5)
             self.reviews.append({
@@ -331,13 +401,16 @@ class ReturnFraudSimulator:
 
     def stats(self):
         labels = {}
+        patterns = {}
         for r in self.returns:
             labels[r['label']] = labels.get(r['label'], 0) + 1
+            if r.get('fraud_pattern'):
+                patterns[r['fraud_pattern']] = patterns.get(r['fraud_pattern'], 0) + 1
         return {
             'clients': len(self.clients), 'orders': len(self.orders), 'returns': len(self.returns),
             'sessions': len(self.sessions), 'tickets': len(self.tickets),
             'reviews': len(self.reviews), 'chargebacks': len(self.chargebacks),
-            'labels': labels,
+            'labels': labels, 'patterns': patterns,
             'fraud_share_of_returns': round(sum(v for k, v in labels.items()
                                                 if k != 'legit' and k != 'unknown')
                                           / max(1, len(self.returns)), 4),
@@ -372,11 +445,11 @@ class ReturnFraudSimulator:
             INSERT INTO returns (return_id, order_id, client_id, returns_last_30d, return_rate_last_30d,
                 days_since_last_return, days_since_purchase, return_channel, has_receipt,
                 tags_removed, missing_components, claimed_reason, created_at,
-                label, label_source, labeled_at)
+                label, label_source, labeled_at, fraud_pattern)
             VALUES (%(return_id)s, %(order_id)s, %(client_id)s, %(returns_last_30d)s, %(return_rate_last_30d)s,
                 %(days_since_last_return)s, %(days_since_purchase)s, %(return_channel)s, %(has_receipt)s,
                 %(tags_removed)s, %(missing_components)s, %(claimed_reason)s, %(created_at)s,
-                %(label)s, %(label_source)s, %(labeled_at)s)
+                %(label)s, %(label_source)s, %(labeled_at)s, %(fraud_pattern)s)
             ON CONFLICT (return_id) DO NOTHING""", self.returns)
         execute_batch(cur, """
             INSERT INTO client_sessions (client_id, ip_address, device_id, device_fingerprint,

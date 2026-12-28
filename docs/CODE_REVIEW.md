@@ -5,7 +5,10 @@
 > метриками (`docs/MODEL_V5.md`, PR-AUC 0.987 out-of-time).
 > Этап 3 и графовый слой выполнены: `fraudcore/graph.py` (point-in-time граф по общим устройствам/IP/телефонам),
 > `fraudcore/policy.py` (cost-порог + REVIEW-полоса), изотоническая калибровка, сравнение архитектур
-> CatBoost(+граф)/MLP/LogReg/ансамбль — `docs/MODEL_V6.md`. Чемпион: CatBoost+граф (cost 1225 vs 2175 без графа).
+> CatBoost(+граф)/MLP/LogReg/ансамбль — `docs/MODEL_V6.md`.
+> Аудит синтетических данных: `docs/REFERENCES.md` (таксономия Zhang et al. 2023, Table 2; 9 из 10
+> клиентских типов в `datagen/generator.py`). После приведения данных к статье чемпион по валидации — MLP
+> (val cost 1325); на тесте лучший cost у CatBoost+граф (2150 против 2600 без графа).
 > Далее: GNN/sequence-модели, NLP-детектор угроз, drift-мониторинг, shadow-режим.
 
 Дата: 2026-12-28. Проанализированы: `main.go` (~3300 строк), `api.py`, `onnx_pipeline_3_.py`,

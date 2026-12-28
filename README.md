@@ -35,6 +35,19 @@ python scripts/score_check.py                                  # санити: �
 Подробности: [docs/MODEL_V6.md](docs/MODEL_V6.md) (методология, сравнение архитектур, граф-сигналы,
 идеи GNN/sequence/NLP). Обучение старой v4-модели — `models/modelv4.1.py` (`requirements-train.txt`).
 
+### Синтетические данные и источник таксономии
+Таксономия возвратного фрода взята из статьи:
+> Zhang, D., Frei, R., Senyo, P. K., Bayer, S., Gerding, E., Wills, G. B., & Beck, A. (2023).
+> *Understanding fraudulent returns and mitigation strategies in multichannel retailing.*
+> Journal of Retailing and Consumer Services, 70, 103145.
+> https://doi.org/10.1016/j.jretconser.2022.103145
+
+В Table 2 статьи — 10 типов возвратного фрода; `datagen/generator.py` моделирует 9 клиентских
+типов (`fraud_pattern` в `returns`: wardrobing, price_arbitrage, shipping_fraud,
+returning_stolen_merchandise, payment_refund_fraud, multi_channel_refund, discount_fraud,
+damage_fraud, points_fraud); employee_returns_fraud — внутренний фрод сотрудников — не моделируется.
+Полное соответствие, сигналы паттернов и результаты аудита генераторов: [docs/REFERENCES.md](docs/REFERENCES.md).
+
 > ⚠️ Метрики получены на синтетических данных (симулятор). План развития и найденные
 > проблемы: [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md).
 

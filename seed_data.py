@@ -198,6 +198,7 @@ def create_tables(cur):
     ALTER TABLE returns ADD COLUMN IF NOT EXISTS label VARCHAR(20) NOT NULL DEFAULT 'unknown';
     ALTER TABLE returns ADD COLUMN IF NOT EXISTS label_source VARCHAR(30);
     ALTER TABLE returns ADD COLUMN IF NOT EXISTS labeled_at TIMESTAMP;
+    ALTER TABLE returns ADD COLUMN IF NOT EXISTS fraud_pattern VARCHAR(50);
     """
     cur.execute(schema_sql)
 

@@ -194,7 +194,7 @@ class BaseUserGenerator:
                 INSERT INTO returns (
                     order_id, client_id, days_since_purchase, days_since_last_return,
                     return_channel, has_receipt, tags_removed, missing_components,
-                    returns_last_30d, return_rate_last_30d, refund_amount,
+                    returns_last_30d, return_rate_last_30d, claimed_reason,
                     created_at
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING return_id
@@ -209,7 +209,7 @@ class BaseUserGenerator:
                 r.get('missing_components', False),
                 r.get('returns_last_30d', 0),
                 r.get('return_rate_last_30d', 0.0),
-                r.get('refund_amount'),
+                r.get('claimed_reason', 'Не подошёл размер'),
                 r.get('created_at', self.now)
             ))
             return_ids.append(cur.fetchone()['return_id'])

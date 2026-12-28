@@ -1,5 +1,15 @@
 # =============================================================================
-# FRAUDRETURN SHIELD v4.1 — ПРОДАКШН-ГОТОВАЯ СИСТЕМА С 27 ПАТТЕРНАМИ ФРОДА
+# LEGACY: FraudReturn Shield v4.1 (актуальный пайплайн — datagen/generator.py + training/train_v6.py)
+# Таксономия возвратного фрода основана на статье:
+#   Zhang, D., Frei, R., Senyo, P. K., Bayer, S., Gerding, E., Wills, G. B., & Beck, A. (2023).
+#   Understanding fraudulent returns and mitigation strategies in multichannel retailing.
+#   Journal of Retailing and Consumer Services, 70, 103145.
+#   https://doi.org/10.1016/j.jretconser.2022.103145  (см. docs/REFERENCES.md)
+# В статье Table 2 — 10 типов возвратного фрода; 12 «базовых» паттернов ниже —
+# это типы/подтипы статьи + расширения (bricking — подтип price arbitrage,
+# professional_refunder — сервис-посредник, multi_accounting — вне таксономии статьи).
+# =============================================================================
+# FRAUDRETURN SHIELD v4.1 — LEGACY (10 типов Zhang et al. 2023 + расширения)
 # ✅ One-Hot Encoding вместо Label Encoding
 # ✅ Плавающий процент фрода 0.5-2% при обучении
 # ✅ Все 27 паттернов, O(N) feature engineering, защита от leakage
@@ -32,234 +42,6 @@ warnings.filterwarnings('ignore')
 print("зависимости импортированы")
 
 
-def _generate_fraud_transaction(self, customer_profile: Dict, pattern: str) -> Dict:
-    base = self._generate_legitimate_transaction(customer_profile)
-
-    # === ZHANG ET AL. (2023) — 12 паттернов ===
-    if pattern == 'wardrobing':
-        base.update({
-            'category': 'Одежда', 'days_to_return': self.rng.integers(3, 10),
-            'weekend_purchase': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'claimed_reason': 'Не подошёл размер', 'is_fraud': True, 'fraud_pattern': 'wardrobing',
-            'wear_evidence_detected': self.rng.choice([1, 0], p=[0.7, 0.3]),
-            'event_season_flag': self.rng.choice([1, 0], p=[0.6, 0.4]),
-            'items_in_order': self.rng.integers(3, 8),
-            'mass_tryon_flag': self.rng.choice([1, 0], p=[0.6, 0.4]),
-            'order_bracketing_ratio': self.rng.uniform(0.5, 1.0),
-        })
-    elif pattern == 'price_arbitrage':
-        base.update({
-            'category': 'Электроника', 'days_to_return': self.rng.integers(1, 3),
-            'order_amount': max(15000, base['order_amount']),
-            'missing_components': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'price_arbitrage',
-            'is_electronics': 1, 'discount_percent': self.rng.uniform(15, 40),
-            'first_order_discount_abuse': self.rng.choice([1, 0], p=[0.7, 0.3]),
-            'new_account_flag': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'account_age_days': self.rng.integers(1, 10),
-        })
-    elif pattern == 'shipping_fraud':
-        base.update({
-            'days_to_return': self.rng.integers(0, 2),
-            'address_match': self.rng.choice([True, False], p=[0.3, 0.7]),
-            'device_new': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'claimed_reason': 'Не получил товар', 'is_fraud': True, 'fraud_pattern': 'shipping_fraud',
-            'package_weight_vs_expected': self.rng.uniform(-0.9, -0.3),
-            'xray_scan_anomaly': self.rng.choice([1, 0], p=[0.6, 0.4]),
-            'empty_box_claim_count': self.rng.choice([1, 0], p=[0.5, 0.5]),
-            'accounts_per_phone': self.rng.integers(2, 5),
-            'device_is_emulator': self.rng.choice([0, 1], p=[0.6, 0.4]),
-        })
-    elif pattern == 'receipt_fraud':
-        base.update({
-            'receipt_provided': False, 'days_to_return': self.rng.integers(1, 3),
-            'claimed_reason': 'Потерял чек', 'is_fraud': True, 'fraud_pattern': 'receipt_fraud',
-            'support_ticket_count_30d': self.rng.integers(2, 5),
-            'threat_language_detected': self.rng.choice([0, 1], p=[0.6, 0.4]),
-        })
-    elif pattern == 'employee_fraud':
-        base.update({
-            'days_to_return': 0, 'claimed_reason': 'Возврат по гарантии',
-            'is_fraud': True, 'fraud_pattern': 'employee_fraud',
-            'warranty_doc_provided': 1, 'legal_claim_threat': 1,
-            'same_address_different_accounts': 1, 'accounts_per_device': self.rng.integers(2, 4),
-        })
-    elif pattern == 'multi_channel_refund':
-        base.update({
-            'days_to_return': self.rng.integers(1, 5), 'claimed_reason': 'Проблема с доставкой',
-            'is_fraud': True, 'fraud_pattern': 'multi_channel_refund',
-            'cross_channel_return': 1, 'duplicate_refund_30d': 1,
-            'refund_velocity_7d': self.rng.integers(2, 5), 'rma_reuse_count': self.rng.integers(1, 3),
-        })
-    elif pattern == 'discount_fraud':
-        base.update({
-            'claimed_reason': 'Нашел дешевле', 'is_fraud': True, 'fraud_pattern': 'discount_fraud',
-            'discount_percent': self.rng.uniform(25, 50), 'promo_code_used': 1,
-            'first_order_discount_abuse': 1,
-            'order_hour': self.rng.choice([0, 1, 2, 3, 22, 23]), 'order_time_night': 1,
-        })
-    elif pattern == 'damage_fraud':
-        base.update({
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'damage_fraud',
-            'wear_evidence_detected': 1, 'package_weight_vs_expected': self.rng.uniform(-0.3, 0.3),
-            'support_ticket_count_30d': self.rng.integers(1, 3),
-        })
-    elif pattern == 'points_fraud':
-        base.update({
-            'claimed_reason': 'Передумал', 'is_fraud': True, 'fraud_pattern': 'points_fraud',
-            'review_count_30d': self.rng.integers(5, 10), 'negative_review_cluster': 1,
-            'items_in_order': self.rng.integers(5, 10),
-        })
-    elif pattern == 'bricking':
-        base.update({
-            'category': 'Электроника', 'claimed_reason': 'Не работает',
-            'is_fraud': True, 'fraud_pattern': 'bricking',
-            'missing_components': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'package_weight_vs_expected': self.rng.uniform(-0.7, -0.3),
-            'xray_scan_anomaly': self.rng.choice([1, 0], p=[0.6, 0.4]),
-            'empty_box_claim_count': self.rng.integers(1, 3),
-        })
-    elif pattern == 'professional_refunder':
-        base.update({
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'professional_refunder',
-            'accounts_per_ip': self.rng.integers(3, 8), 'accounts_per_phone': self.rng.integers(2, 5),
-            'accounts_per_device': self.rng.integers(2, 4), 'ip_velocity_24h': self.rng.integers(5, 15),
-            'same_address_different_accounts': 1, 'device_is_emulator': 1,
-            'cross_channel_return': 1, 'refund_velocity_7d': self.rng.integers(3, 8),
-        })
-    elif pattern == 'multi_accounting':
-        base.update({
-            'claimed_reason': 'Первый заказ', 'is_fraud': True, 'fraud_pattern': 'multi_accounting',
-            'accounts_per_ip': self.rng.integers(3, 6), 'accounts_per_phone': self.rng.integers(2, 4),
-            'first_order_discount_abuse': 1, 'discount_percent': self.rng.uniform(25, 45),
-            'order_hour': self.rng.choice([0, 1, 2, 3, 22, 23]), 'ip_velocity_24h': self.rng.integers(4, 10),
-        })
-
-    elif pattern == 'old_item_return':
-        base.update({
-            'category': 'Одежда', 'claimed_reason': 'Не подошёл размер',
-            'is_fraud': True, 'fraud_pattern': 'old_item_return',
-            'package_weight_vs_expected': self.rng.uniform(-0.4, -0.1),
-            'wear_evidence_detected': 1, 'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'items_in_order': self.rng.integers(5, 10), 'mass_tryon_flag': 1,
-            'xray_scan_anomaly': self.rng.choice([1, 0], p=[0.6, 0.4]),
-            'brand_mismatch': self.rng.choice([0, 1], p=[0.3, 0.7]),
-        })
-    elif pattern == 'intentional_damage':
-        base.update({
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'intentional_damage',
-            'legal_claim_threat': 1, 'support_ticket_count_30d': self.rng.integers(3, 6),
-            'threat_language_detected': 1, 'warranty_doc_provided': 1,
-            'review_count_30d': self.rng.integers(5, 10), 'negative_review_cluster': 1,
-            'wear_evidence_detected': 1,
-        })
-    elif pattern == 'self_checkout_theft':
-        base.update({
-            'claimed_reason': 'Ошибка кассы', 'is_fraud': True, 'fraud_pattern': 'self_checkout_theft',
-            'device_is_emulator': 1, 'package_density_score': self.rng.uniform(0.3, 0.6),
-            'missing_components': self.rng.choice([True, False], p=[0.7, 0.3]),
-            'device_new': 1, 'account_age_days': self.rng.integers(1, 10),
-        })
-    elif pattern == 'freezing_competitors':
-        base.update({
-            'claimed_reason': 'Не пришёл товар', 'is_fraud': True, 'fraud_pattern': 'freezing_competitors',
-            'cross_channel_return': 1, 'refund_velocity_7d': self.rng.integers(2, 4),
-            'distance_from_registration_city': self.rng.integers(500, 2000),
-            'same_item_burst': True, 'negative_review_cluster': 1,
-        })
-    elif pattern == 'mass_try_on':
-        base.update({
-            'category': 'Одежда', 'claimed_reason': 'Не подошёл размер',
-            'is_fraud': True, 'fraud_pattern': 'mass_try_on',
-            'items_in_order': self.rng.integers(8, 15),
-            'order_bracketing_ratio': self.rng.uniform(0.8, 1.0), 'mass_tryon_flag': 1,
-            'event_season_flag': 1, 'days_to_return': self.rng.integers(1, 2),
-            'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
-        })
-    elif pattern == 'perishable_fraud':
-        base.update({
-            'category': self.rng.choice(['Продукты питания', 'Косметика']),
-            'claimed_reason': 'Испорченный товар', 'is_fraud': True, 'fraud_pattern': 'perishable_fraud',
-            'receipt_provided': False, 'support_ticket_count_30d': self.rng.integers(2, 4),
-            'package_weight_vs_expected': self.rng.uniform(0.9, 1.1), 'wear_evidence_detected': 1,
-        })
-    elif pattern == 'review_blackmail':
-        base.update({
-            'claimed_reason': 'Не соответствует описанию', 'is_fraud': True, 'fraud_pattern': 'review_blackmail',
-            'threat_language_detected': 1, 'negative_review_cluster': 1,
-            'review_text_similarity_score': self.rng.uniform(0.7, 0.95), 'refund_velocity_7d': 0,
-        })
-    elif pattern == 'pvz_swap':
-        base.update({
-            'category': 'Одежда', 'claimed_reason': 'Не подошёл размер',
-            'is_fraud': True, 'fraud_pattern': 'pvz_swap',
-            'tag_removed': 1, 'wear_evidence_detected': 1, 'items_in_order': 1,
-            'brand_mismatch': 1, 'category_mismatch': self.rng.choice([0, 1], p=[0.7, 0.3]),
-        })
-    elif pattern == 'cashier_no_receipt':
-        base.update({
-            'claimed_reason': 'Не пришёл товар', 'is_fraud': True, 'fraud_pattern': 'cashier_no_receipt',
-            'same_address_different_accounts': self.rng.integers(2, 4),
-            'accounts_per_device': self.rng.integers(3, 6), 'device_is_emulator': 1,
-            'refund_velocity_7d': 0,
-        })
-    elif pattern == 'fake_return_employee':
-        base.update({
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'fake_return_employee',
-            'same_address_different_accounts': self.rng.integers(2, 3),
-            'accounts_per_phone': self.rng.integers(2, 3),
-            'refund_velocity_7d': self.rng.integers(2, 4), 'cross_channel_return': 1,
-        })
-    elif pattern == 'cashier_swap':
-        base.update({
-            'claimed_reason': 'Не тот товар', 'is_fraud': True, 'fraud_pattern': 'cashier_swap',
-            'package_weight_vs_expected': self.rng.uniform(-0.6, -0.3), 'missing_components': 1,
-            'same_address_different_accounts': self.rng.integers(2, 3),
-            'refund_velocity_7d': self.rng.integers(1, 3),
-        })
-    elif pattern == 'review_manipulation':
-        base.update({
-            'claimed_reason': 'Не соответствует описанию', 'is_fraud': True, 'fraud_pattern': 'review_manipulation',
-            'review_text_similarity_score': self.rng.uniform(0.8, 0.98),
-            'accounts_per_ip': self.rng.integers(5, 10), 'review_count_30d': self.rng.integers(10, 20),
-            'negative_review_cluster': 1, 'cross_channel_return': 1,
-        })
-    elif pattern == 'post_event_return':
-        base.update({
-            'category': 'Одежда', 'claimed_reason': 'Не подошёл размер',
-            'is_fraud': True, 'fraud_pattern': 'post_event_return',
-            'wear_evidence_detected': 1, 'event_season_flag': 1,
-            'days_to_return': self.rng.integers(1, 3), 'tag_removed': 1, 'items_in_order': 1,
-        })
-    elif pattern == 'serial_refund':
-        base.update({
-            'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'serial_refund',
-            'duplicate_refund_30d': self.rng.integers(2, 4), 'rma_reuse_count': self.rng.integers(2, 3),
-            'refund_velocity_7d': self.rng.integers(3, 6), 'same_item_burst': True,
-        })
-    else:
-        base.update({
-            'is_fraud': True, 'fraud_pattern': pattern,
-            'payment_method_risk': self.rng.uniform(0.4, 0.9),
-            'shipping_region_risk': self.rng.uniform(0.4, 0.9),
-        })
-
-    if base['is_fraud']:
-        base.update({
-            'payment_method_risk': self.rng.uniform(0.4, 0.9),
-            'chargeback_history_90d': self.rng.choice([0, 1], p=[0.6, 0.4]),
-            'card_bin_country_mismatch': self.rng.choice([0, 1], p=[0.5, 0.5]),
-            'shipping_region_risk': self.rng.uniform(0.4, 0.9),
-            'distance_from_registration_city': self.rng.integers(50, 1000),
-            'order_hour': self.rng.choice([2, 3, 4, 5, 12, 14, 18, 10, 11]),
-            'order_time_night': 1 if base['order_hour'] in [2, 3, 4, 5] else 0,
-            'holiday_season_return': self.rng.choice([0, 1], p=[0.6, 0.4]),
-            'ip_velocity_24h': self.rng.integers(2, 10),
-            'negative_review_cluster': self.rng.choice([0, 1], p=[0.6, 0.4]),
-        })
-
-    return self._add_noise_to_features(base, is_fraud=True)
 # =============================================================================
 # ONE-HOT ЭНКОДЕР
 # =============================================================================
@@ -355,7 +137,7 @@ class FraudDataGenerator:
         if is_fraud and self.rng.random() < noise_level:
             noisy['missing_components'] = False;
             noisy['wear_evidence_detected'] = 0;
-            noisy['tag_removed'] = False
+            noisy['tags_removed'] = False
         elif not is_fraud and self.rng.random() < noise_level * 0.7:
             noisy['missing_components'] = self.rng.choice([True, False], p=[0.3, 0.7])
             noisy['wear_evidence_detected'] = self.rng.choice([0, 1], p=[0.8, 0.2])
@@ -388,7 +170,7 @@ class FraudDataGenerator:
             'category': category,
             'days_to_return': days_to_return, 'address_match': self.rng.random() > 0.1,
             'device_new': self.rng.random() > 0.8,
-            'missing_components': False, 'tag_removed': False, 'receipt_provided': True,
+            'missing_components': False, 'tags_removed': False, 'receipt_provided': True,
             'claimed_reason': self.rng.choice(['Не подошёл размер', 'Передумал', 'Брак']),
             'weekend_purchase': self.rng.random() > 0.7, 'high_value_flag': order_amount > 30000,
             'fast_return_flag': days_to_return <= 3,
@@ -433,11 +215,11 @@ class FraudDataGenerator:
     def _generate_fraud_transaction(self, customer_profile: Dict, pattern: str) -> Dict:
         base = self._generate_legitimate_transaction(customer_profile)
 
-        # === ПАТТЕРНЫ ИЗ СТАТЬИ ZHANG ET AL. (2023) — 12 паттернов ===
+        # === Типы/подтипы из Zhang et al. (2023), Table 2 + расширения (docs/REFERENCES.md) ===
         if pattern == 'wardrobing':
             base.update({'category': 'Одежда', 'days_to_return': self.rng.integers(3, 10),
                          'weekend_purchase': self.rng.choice([True, False], p=[0.7, 0.3]),
-                         'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
+                         'tags_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
                          'claimed_reason': 'Не подошёл размер', 'is_fraud': True, 'fraud_pattern': 'wardrobing',
                          'wear_evidence_detected': self.rng.choice([1, 0], p=[0.7, 0.3]),
                          'event_season_flag': self.rng.choice([1, 0], p=[0.6, 0.4]),
@@ -518,7 +300,7 @@ class FraudDataGenerator:
             base.update({'category': 'Одежда', 'claimed_reason': 'Не подошёл размер', 'is_fraud': True,
                          'fraud_pattern': 'old_item_return',
                          'package_weight_vs_expected': self.rng.uniform(-0.4, -0.1), 'wear_evidence_detected': 1,
-                         'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
+                         'tags_removed': self.rng.choice([True, False], p=[0.7, 0.3]),
                          'items_in_order': self.rng.integers(5, 10),
                          'mass_tryon_flag': 1, 'xray_scan_anomaly': self.rng.choice([1, 0], p=[0.6, 0.4]),
                          'brand_mismatch': self.rng.choice([0, 1], p=[0.3, 0.7])})
@@ -544,7 +326,7 @@ class FraudDataGenerator:
                          'items_in_order': self.rng.integers(8, 15),
                          'order_bracketing_ratio': self.rng.uniform(0.8, 1.0), 'mass_tryon_flag': 1,
                          'event_season_flag': 1, 'days_to_return': self.rng.integers(1, 2),
-                         'tag_removed': self.rng.choice([True, False], p=[0.7, 0.3])})
+                         'tags_removed': self.rng.choice([True, False], p=[0.7, 0.3])})
         elif pattern == 'perishable_fraud':
             base.update(
                 {'category': self.rng.choice(['Продукты питания', 'Косметика']), 'claimed_reason': 'Испорченный товар',
@@ -559,7 +341,7 @@ class FraudDataGenerator:
         elif pattern == 'pvz_swap':
             base.update({'category': 'Одежда', 'claimed_reason': 'Не подошёл размер', 'is_fraud': True,
                          'fraud_pattern': 'pvz_swap',
-                         'tag_removed': 1, 'wear_evidence_detected': 1, 'items_in_order': 1, 'brand_mismatch': 1,
+                         'tags_removed': 1, 'wear_evidence_detected': 1, 'items_in_order': 1, 'brand_mismatch': 1,
                          'category_mismatch': self.rng.choice([0, 1], p=[0.7, 0.3])})
         elif pattern == 'cashier_no_receipt':
             base.update({'claimed_reason': 'Не пришёл товар', 'is_fraud': True, 'fraud_pattern': 'cashier_no_receipt',
@@ -587,7 +369,7 @@ class FraudDataGenerator:
             base.update({'category': 'Одежда', 'claimed_reason': 'Не подошёл размер', 'is_fraud': True,
                          'fraud_pattern': 'post_event_return',
                          'wear_evidence_detected': 1, 'event_season_flag': 1, 'days_to_return': self.rng.integers(1, 3),
-                         'tag_removed': 1, 'items_in_order': 1})
+                         'tags_removed': 1, 'items_in_order': 1})
         elif pattern == 'serial_refund':
             base.update({'claimed_reason': 'Брак', 'is_fraud': True, 'fraud_pattern': 'serial_refund',
                          'duplicate_refund_30d': self.rng.integers(2, 4), 'rma_reuse_count': self.rng.integers(2, 3),
@@ -610,7 +392,18 @@ class FraudDataGenerator:
                 'negative_review_cluster': self.rng.choice([0, 1], p=[0.6, 0.4]),
             })
 
+        base = self._sync_derived_flags(base)
         return self._add_noise_to_features(base, is_fraud=True)
+
+    def _sync_derived_flags(self, row: Dict) -> Dict:
+        """Пересчёт производных флагов ПОСЛЕ переопределений паттерна:
+        иначе флаги противоречат исходным полям (fast_return_flag, order_time_night и т.д.)."""
+        row['high_value_flag'] = bool(row.get('order_amount', 0) > 30000)
+        row['fast_return_flag'] = bool(row.get('days_to_return', 14) <= 3)
+        row['new_account_flag'] = bool(row.get('account_age_days', 365) < 7)
+        row['is_electronics'] = 1 if row.get('category') == 'Электроника' else 0
+        row['order_time_night'] = int(row.get('order_hour', 12) in [0, 1, 2, 3, 4, 5])
+        return row
 
     def generate_dataset(self, n_samples: int = 150000,
                          fraud_rate_range: Tuple[float, float] = (0.005, 0.02)) -> pd.DataFrame:
@@ -632,14 +425,20 @@ class FraudDataGenerator:
         }
 
         print(f"Генерация {n_legitimate:,} легитимных и {n_fraud:,} мошеннических транзакций...")
-        print(f"🎲 Фактический процент фрода: {target_fraud_rate:.2%}")
+        print(f"🎲 Целевой процент фрода: {target_fraud_rate:.2%}")
 
         data = []
         for _ in range(n_legitimate):
             data.append(self._generate_legitimate_transaction(self._generate_customer_profile()))
 
-        for pattern, ratio in fraud_distribution.items():
-            count = max(1, int(n_fraud * ratio))
+        #нормируем веса: сумма в исходной таблице 1.32 -> фрода генерилось в 1.32 раза больше
+        total_weight = sum(fraud_distribution.values())
+        raw_counts = {p: n_fraud * ratio / total_weight for p, ratio in fraud_distribution.items()}
+        counts = {p: int(v) for p, v in raw_counts.items()}
+        remainder = n_fraud - sum(counts.values())
+        for p in sorted(raw_counts, key=lambda k: raw_counts[k] - counts[k], reverse=True)[:remainder]:
+            counts[p] += 1
+        for pattern, count in counts.items():
             for _ in range(count):
                 data.append(self._generate_fraud_transaction(self._generate_customer_profile(), pattern))
 
@@ -668,14 +467,10 @@ class CausalFeatureEngineer:
         print("   Подготовка признаков (O(N) через groupby)...")
         df = df.sort_values(['customer_id', 'timestamp']).reset_index(drop=True)
         df['cum_purchases'] = df.groupby('customer_id').cumcount() + 1
-        df['cum_returns'] = df.groupby('customer_id')['claimed_reason'].transform(
-            lambda x: x.isin(['Брак', 'Не подошёл размер', 'Передумал']).cumsum())
-        df['customer_return_rate_cum'] = df['cum_returns'] / df['cum_purchases']
-
-        df['refund_velocity_7d'] = df.groupby('customer_id')['is_fraud'].transform(
-            lambda x: x.shift(1).rolling(window=7, min_periods=1).sum())
-        df['refund_velocity_30d'] = df.groupby('customer_id')['is_fraud'].transform(
-            lambda x: x.shift(1).rolling(window=30, min_periods=1).sum())
+        #LEGACY: в этом генераторе у каждого клиента одна строка (уникальный customer_id),
+        #поэтому event-based velocity = 0; метки is_fraud в признаки не подмешиваем (утечка)
+        df['refund_velocity_7d'] = 0
+        df['refund_velocity_30d'] = 0
         df['accounts_per_ip'] = df.groupby('ip_prefix')['customer_id'].transform('nunique')
         df['accounts_per_device'] = df.groupby('device_id')['customer_id'].transform('nunique')
 
