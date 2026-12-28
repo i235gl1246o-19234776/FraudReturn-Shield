@@ -134,17 +134,31 @@ discount_fraud, damage_fraud, points_fraud. `employee_returns_fraud` — вну�
 
 ---
 
+## Чат-помощник: два режима
+
+- **hybrid** (по умолчанию) — старый гибридный поиск: BM25 + BERT-эмбеддинги, ответ = лучший
+  найденный QA-фрагмент.
+- **RAG** (`mode: "rag"` или `POST /api/chat/rag`) — retrieval по базе знаний
+  (`other/qa.json` + чанки `other/rag_docs/*.md`) → генерация ответа по контексту → возврат
+  `sources`; при отсутствии релевантных источников — честный отказ (abstain).
+  Генерация: опциональная LLM (OpenAI-совместимый API через `RAG_LLM_BASE_URL`/`RAG_LLM_API_KEY`/
+  `RAG_LLM_MODEL`), без неё — extractive-ответ из лучшего источника. В UI чата есть переключатель
+  «RAG-режим». Подробности: [docs/RAG.md](docs/RAG.md).
+
+---
+
 ## Локальная разработка
 
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest        # Windows: .venv\Scripts\pip
-pytest tests/ -v                                         # 31 тест
+pytest tests/ -v                                         # 44 теста
 ```
 
 Тесты: `tests/test_fraudcore.py` (контракт признаков, политика), `tests/test_graph.py` (граф,
 point-in-time, утечки меток), `tests/test_pipeline_smoke.py` (v6 инференс, калибровка, аномалия),
-`tests/test_datagen.py` (таксономия и инварианты генератора).
+`tests/test_datagen.py` (таксономия и инварианты генератора), `tests/test_rag.py` (RAG: retrieval,
+abstain, LLM-мок, источники).
 
 ### Данные и переобучение модели
 
@@ -174,6 +188,7 @@ main.go                   Go-сервер: UI, auth (HMAC-сессии, bcrypt),
 api.py                    FastAPI: /api/predict-fraud-payload, /api/predict-fraud-v4, /api/chat, /health
 onnx_pipeline_3_.py       инференс v6: модели + калибровка + SHAP + граф + policy
 fraudcore/                единый feature pipeline: features.py, vocab.py, graph.py, policy.py
+rag/service.py            RAG-ассистент: корпус QA+docs, гибридный retrieval, LLM/extractive генерация
 datagen/generator.py      симулятор возвратов по таксономии Zhang et al. (2023)
 training/train_v6.py      обучение и сравнение архитектур (CatBoost/MLP/LogReg/ансамбль)
 training/train_v5.py      предыдущая итерация (общий fraudcore, калибровка)
@@ -184,7 +199,7 @@ scripts/                  e2e_check.py, score_check.py, audit_datagen.py, skew_d
 tests/                    pytest: fraudcore, graph, policy, v6 smoke, datagen
 docs/                     CODE_REVIEW.md, REPORT.md, MODEL_V5.md, MODEL_V6.md, REFERENCES.md
 templates/, static/       веб-интерфейс (Go templates + CSS/JS)
-other/                    qa.json (база знаний чата), вспомогательные данные
+other/                    qa.json (база знаний чата), rag_docs/*.md (документы для RAG), вспомогательные данные
 ```
 
 ---
@@ -228,3 +243,4 @@ FraudReturn Shield объединяет данные о клиентах, зак
 - [docs/MODEL_V6.md](docs/MODEL_V6.md) — модель v6: граф, архитектуры, калибровка, политика, идеи
 - [docs/MODEL_V5.md](docs/MODEL_V5.md) — предыдущая итерация (честные данные, fraudcore)
 - [docs/REFERENCES.md](docs/REFERENCES.md) — первоисточник таксономии и аудит генераторов
+- [docs/RAG.md](docs/RAG.md) — RAG-вариант чат-ассистента: retrieval, генерация, LLM, ограничения

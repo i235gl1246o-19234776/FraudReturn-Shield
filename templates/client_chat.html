@@ -382,6 +382,11 @@
                 </div>
             </div>
 
+            //переключатель режима ответа: hybrid (поиск) или RAG (retrieval + генерация по источникам)
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#555;margin-bottom:8px;cursor:pointer;">
+                <input type="checkbox" id="ragToggle" style="cursor:pointer;">
+                RAG-режим <span style="color:#999;">(ответ по найденным источникам)</span>
+            </label>
             //форма ввода сообщения: текстовое поле и кнопка отправки
             <div class="chat-input-area">
                 <form class="chat-input-form" id="chatForm">
@@ -404,15 +409,17 @@
         let currentUser = null;
         let chatHistory = [];
 
-        //функция получения ответа от AI: запрос к API с фоллбэком на демо-ответы
+        //функция получения ответа от AI: hybrid или RAG в зависимости от переключателя
         async function getNeuralResponse(message) {
+            const ragToggle = document.getElementById('ragToggle');
+            const mode = ragToggle && ragToggle.checked ? 'rag' : 'hybrid';
             try {
                 const response = await fetch('/api/chat', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({ message: message })
+                    body: JSON.stringify({ message: message, mode: mode })
                 });
 
                 if (!response.ok) {
@@ -420,10 +427,13 @@
                 }
 
                 const data = await response.json();
-                return data.response || getDemoResponse(message);
+                if (!data.response) {
+                    return { response: getDemoResponse(message), sources: [] };
+                }
+                return { response: data.response, sources: data.sources || [], mode: data.mode || mode };
             } catch (error) {
                 console.error('Ошибка получения ответа от нейросети:', error);
-                return getDemoResponse(message);
+                return { response: getDemoResponse(message), sources: [] };
             }
         }
 
@@ -494,11 +504,15 @@
             addMessage('user', message);
             showTypingIndicator();
 
-            getNeuralResponse(message).then(aiResponse => {
+            getNeuralResponse(message).then(data => {
                 hideTypingIndicator();
-                addMessage('ai', aiResponse);
+                let aiText = data.response;
+                if (data.sources && data.sources.length) {
+                    aiText += '\n\nИсточники:\n' + data.sources.map((s, i) => `[${i + 1}] ${s.title} (${s.source})`).join('\n');
+                }
+                addMessage('ai', aiText);
                 chatHistory.push({ role: 'user', content: message });
-                chatHistory.push({ role: 'assistant', content: aiResponse });
+                chatHistory.push({ role: 'assistant', content: aiText });
             });
         }
 

@@ -2259,11 +2259,22 @@ type FastAPIFraudPredictionResponse struct {
 
 type FastAPIChatRequest struct {
 	Message string `json:"message"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+//источник ответа RAG (фрагмент базы знаний)
+type ChatSource struct {
+	ID     string  `json:"id"`
+	Title  string  `json:"title"`
+	Source string  `json:"source"`
+	Score  float64 `json:"score"`
 }
 
 type FastAPIChatResponse struct {
-	Response string `json:"response"`
-	Error    string `json:"error,omitempty"`
+	Response string       `json:"response"`
+	Mode     string       `json:"mode,omitempty"`
+	Sources  []ChatSource `json:"sources,omitempty"`
+	Error    string       `json:"error,omitempty"`
 }
 
 //функция загрузки fraud-модели через fastapi с обработкой ошибок
@@ -2376,6 +2387,7 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Message string `json:"message"`
+		Mode    string `json:"mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -2389,32 +2401,54 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := callPythonModelForChat(req.Message)
+	//режим ответа: hybrid (по умолчанию) или rag; путь /api/chat/rag принудительно включает RAG
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if r.URL.Path == "/api/chat/rag" {
+		mode = "rag"
+	}
+	if mode == "" {
+		mode = "hybrid"
+	}
+
+	response, respMode, sources, err := callPythonModelForChat(req.Message, mode)
 	if err != nil {
 		log.Printf("[ERROR] Chat model error: %v", err)
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"response": "Извините, я пока учусь и не могу ответить на этот вопрос. Попробуйте спросить что-то другое!",
+			"mode":     mode,
+			"sources":  []ChatSource{},
 		})
 		return
 	}
 
-	json.NewEncoder(w).Encode(map[string]interface{}{"response": response})
+	if sources == nil {
+		sources = []ChatSource{}
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"response": response,
+		"mode":     respMode,
+		"sources":  sources,
+	})
 }
 
 //функция вызова чат-модели через fastapi с обработкой ошибок и фоллбэк-ответом
-func callPythonModelForChat(message string) (string, error) {
-	req := FastAPIChatRequest{Message: message}
+func callPythonModelForChat(message, mode string) (string, string, []ChatSource, error) {
+	req := FastAPIChatRequest{Message: message, Mode: mode}
 	var resp FastAPIChatResponse
 
 	err := callFastAPI("/api/chat", req, &resp)
 	if err != nil {
 		log.Printf("[ERROR] FastAPI chat error: %v", err)
-		return "Сервис чата временно недоступен. Попробуйте позже.", nil
+		return "Сервис чата временно недоступен. Попробуйте позже.", mode, nil, nil
 	}
 	if resp.Error != "" {
 		log.Printf("[ERROR] Chat API error: %s", resp.Error)
 	}
-	return resp.Response, nil
+	respMode := resp.Mode
+	if respMode == "" {
+		respMode = mode
+	}
+	return resp.Response, respMode, resp.Sources, nil
 }
 
 //api-обработчик для авторизации: проверка логина/пароля, создание сессии в куки
@@ -3134,6 +3168,7 @@ func main() {
 
 	http.HandleFunc("/api/stats", apiGetStats)
 	http.HandleFunc("/api/chat", handleChat)
+	http.HandleFunc("/api/chat/rag", handleChat)
 
 	http.HandleFunc("/api/client/orders", authMiddleware(apiGetClientOrders))
 	http.HandleFunc("/api/client/returns", authMiddleware(apiClientReturnsHandler))
