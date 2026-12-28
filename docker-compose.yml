@@ -32,6 +32,11 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:-dev-only-insecure-secret-change-me}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin123}
+      # RAG: опциональная LLM-генерация (OpenAI-совместимый endpoint).
+      # Если RAG_LLM_BASE_URL пуст — RAG работает в extractive-режиме (ответ из лучшего источника).
+      - RAG_LLM_BASE_URL=${RAG_LLM_BASE_URL:-}
+      - RAG_LLM_API_KEY=${RAG_LLM_API_KEY:-}
+      - RAG_LLM_MODEL=${RAG_LLM_MODEL:-gpt-4o-mini}
     depends_on:
       db:
         condition: service_healthy

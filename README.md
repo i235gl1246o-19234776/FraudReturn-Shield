@@ -87,19 +87,20 @@ support_tickets, product_reviews, chargebacks, check_history, user_accounts
 7. **Fail-safe**: если ML-сервис недоступен, Go не одобряет возврат автоматически,
    а возвращает `REVIEW` с `scoreSource: "rules"`.
 
-### Метрики модели v6 (out-of-time test, 246 возвратов, фрод 34.6%)
+### Метрики модели v6 (out-of-time test, 236 возвратов, фрод 19.1%)
 
 | Модель | PR-AUC | ROC-AUC | Brier | Recall@FPR=1% | Expected cost@BLOCK |
 |---|---|---|---|---|---|
-| CatBoost base (без графа) | 0.9763 | 0.9885 | 0.0252 | 0.965 | 2600 |
-| CatBoost + граф | 0.9822 | 0.9890 | 0.0278 | 0.918 | **2150** |
-| Logistic Regression | 0.9833 | 0.9890 | **0.0203** | 0.976 | 2575 |
-| **MLP — чемпион по валидации** | **0.9868** | **0.9921** | 0.0380 | 0.965 | 2350 |
-| Ансамбль (val: 1.0·MLP) | **0.9868** | **0.9921** | 0.0380 | 0.965 | 2350 |
+| CatBoost base (без графа) | 0.9673 | 0.9953 | **0.0129** | 0.978 | 4475 |
+| CatBoost + граф | 0.9864 | **0.9976** | 0.0148 | 0.956 | 1775 |
+| Logistic Regression | 0.9665 | 0.9877 | 0.0162 | 0.956 | 2800 |
+| MLP | 0.9563 | 0.9809 | 0.0167 | 0.956 | 1975 |
+| **Ансамбль (0.7·CB + 0.1·MLP + 0.2·LogReg) — чемпион** | 0.9848 | 0.9964 | 0.0168 | 0.956 | **725** |
 
-- Выбор на валидации: `mlp` cost 1325 (лучший), `catboost_base` 1650, `catboost_graph` 1725, `logreg` 2200.
-- Граф улучшает CatBoost: cost 2600 → 2150 (−17%), PR-AUC 0.9763 → 0.9822; на тесте CatBoost+граф —
-  лучший по ожидаемым потерям.
+- Выбор на валидации: `ensemble` cost 500 (лучший), `mlp` 1700, `catboost_graph` 2050, `logreg` 2875, `catboost_base` 5775.
+- Граф улучшает CatBoost: cost 4475 → 1775 (−60%), PR-AUC 0.9673 → 0.9864.
+- Аудит утечек в будущее: [docs/LEAKAGE_AUDIT.md](docs/LEAKAGE_AUDIT.md) (исправлены `accounts_per_phone`,
+  строгое `< as_of` в графе, тай-брейк сессий, fallback на итоговые поля клиента).
 - Подробности, ограничения и идеи следующих архитектур (GNN, sequence-модели, NLP-детектор угроз,
   stacking, PU-learning): [docs/MODEL_V6.md](docs/MODEL_V6.md), предыдущая итерация: [docs/MODEL_V5.md](docs/MODEL_V5.md).
 
@@ -134,17 +135,32 @@ discount_fraud, damage_fraud, points_fraud. `employee_returns_fraud` — вну�
 
 ---
 
+## Чат-помощник: два режима
+
+- **hybrid** (по умолчанию) — старый гибридный поиск: BM25 + BERT-эмбеддинги, ответ = лучший
+  найденный QA-фрагмент.
+- **RAG** (`mode: "rag"` или `POST /api/chat/rag`) — retrieval по базе знаний
+  (`other/qa.json` + чанки `other/rag_docs/*.md`) → генерация ответа по контексту → возврат
+  `sources`; при отсутствии релевантных источников — честный отказ (abstain).
+  Генерация: опциональная LLM (OpenAI-совместимый API через `RAG_LLM_BASE_URL`/`RAG_LLM_API_KEY`/
+  `RAG_LLM_MODEL`), без неё — extractive-ответ из лучшего источника. В UI чата есть переключатель
+  «RAG-режим». Подробности: [docs/RAG.md](docs/RAG.md).
+
+---
+
 ## Локальная разработка
 
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest        # Windows: .venv\Scripts\pip
-pytest tests/ -v                                         # 31 тест
+pytest tests/ -v                                         # 50 тестов
 ```
 
 Тесты: `tests/test_fraudcore.py` (контракт признаков, политика), `tests/test_graph.py` (граф,
 point-in-time, утечки меток), `tests/test_pipeline_smoke.py` (v6 инференс, калибровка, аномалия),
-`tests/test_datagen.py` (таксономия и инварианты генератора).
+`tests/test_datagen.py` (таксономия и инварианты генератора), `tests/test_rag.py` (RAG: retrieval,
+abstain, LLM-мок, источники), `tests/test_leakage.py` (утечки в будущее: point-in-time агрегаты,
+граф, телефон, тай-брейк сессий). Интеграционная проверка утечек на БД: `python scripts/leakage_check.py`.
 
 ### Данные и переобучение модели
 
@@ -174,6 +190,7 @@ main.go                   Go-сервер: UI, auth (HMAC-сессии, bcrypt),
 api.py                    FastAPI: /api/predict-fraud-payload, /api/predict-fraud-v4, /api/chat, /health
 onnx_pipeline_3_.py       инференс v6: модели + калибровка + SHAP + граф + policy
 fraudcore/                единый feature pipeline: features.py, vocab.py, graph.py, policy.py
+rag/service.py            RAG-ассистент: корпус QA+docs, гибридный retrieval, LLM/extractive генерация
 datagen/generator.py      симулятор возвратов по таксономии Zhang et al. (2023)
 training/train_v6.py      обучение и сравнение архитектур (CatBoost/MLP/LogReg/ансамбль)
 training/train_v5.py      предыдущая итерация (общий fraudcore, калибровка)
@@ -184,7 +201,7 @@ scripts/                  e2e_check.py, score_check.py, audit_datagen.py, skew_d
 tests/                    pytest: fraudcore, graph, policy, v6 smoke, datagen
 docs/                     CODE_REVIEW.md, REPORT.md, MODEL_V5.md, MODEL_V6.md, REFERENCES.md
 templates/, static/       веб-интерфейс (Go templates + CSS/JS)
-other/                    qa.json (база знаний чата), вспомогательные данные
+other/                    qa.json (база знаний чата), rag_docs/*.md (документы для RAG), вспомогательные данные
 ```
 
 ---
@@ -228,3 +245,5 @@ FraudReturn Shield объединяет данные о клиентах, зак
 - [docs/MODEL_V6.md](docs/MODEL_V6.md) — модель v6: граф, архитектуры, калибровка, политика, идеи
 - [docs/MODEL_V5.md](docs/MODEL_V5.md) — предыдущая итерация (честные данные, fraudcore)
 - [docs/REFERENCES.md](docs/REFERENCES.md) — первоисточник таксономии и аудит генераторов
+- [docs/RAG.md](docs/RAG.md) — RAG-вариант чат-ассистента: retrieval, генерация, LLM, ограничения
+- [docs/LEAKAGE_AUDIT.md](docs/LEAKAGE_AUDIT.md) — аудит утечек в будущее и исправления

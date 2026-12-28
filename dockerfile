@@ -34,6 +34,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Копируем приложение
 COPY api.py onnx_pipeline_3_.py seed_data.py ./
 COPY fraudcore/ ./fraudcore/
+COPY rag/ ./rag/
 COPY models/ ./models/
 COPY test/ ./test/
 COPY other/ ./other/
@@ -80,6 +81,8 @@ COPY --chown=appuser:appuser \
     api.py onnx_pipeline_3_.py seed_data.py entrypoint.sh ./
 COPY --chown=appuser:appuser \
     fraudcore/ ./fraudcore/
+COPY --chown=appuser:appuser \
+    rag/ ./rag/
 COPY --chown=appuser:appuser \
     models/ ./models/
 COPY --chown=appuser:appuser \

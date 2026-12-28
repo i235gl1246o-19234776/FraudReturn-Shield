@@ -81,15 +81,15 @@ def get_graph_features(client_id: int, as_of: datetime) -> Dict:
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT client_id, phone_hash FROM clients WHERE created_at <= %s", (as_of,))
+            cur.execute("SELECT client_id, phone_hash FROM clients WHERE created_at < %s", (as_of,))
             clients = cur.fetchall()
             cur.execute(
                 "SELECT client_id, device_id, ip_address FROM client_sessions "
-                "WHERE login_timestamp <= %s", (as_of,))
+                "WHERE login_timestamp < %s", (as_of,))
             sessions = cur.fetchall()
             cur.execute(
                 "SELECT DISTINCT client_id FROM returns "
-                "WHERE label = 'confirmed_fraud' AND labeled_at <= %s", (as_of,))
+                "WHERE label = 'confirmed_fraud' AND labeled_at < %s", (as_of,))
             confirmed = [r[0] for r in cur.fetchall()]
             cur.close()
         g = build_snapshot_graph(clients, sessions, confirmed)
@@ -145,12 +145,12 @@ def get_point_in_time_aggregates(client_id: int, as_of: datetime, phone_hash: st
         """, (client_id, as_of, as_of))
         reviews_30d, negative_reviews = cur.fetchone()
 
-        #последняя сессия клиента до as_of -> текущие IP/устройство
+        #последняя сессия клиента до as_of -> текущие IP/устройство (тай-брейк по session_id, как в обучении)
         cur.execute("""
             SELECT ip_address, device_id, is_emulator, device_first_seen_at
             FROM client_sessions
             WHERE client_id = %s AND login_timestamp < %s
-            ORDER BY login_timestamp DESC LIMIT 1
+            ORDER BY login_timestamp DESC, session_id DESC LIMIT 1
         """, (client_id, as_of))
         sess = cur.fetchone()
         ip, device, emulator, device_first_seen = sess if sess else (None, None, False, None)
@@ -185,7 +185,7 @@ def get_point_in_time_aggregates(client_id: int, as_of: datetime, phone_hash: st
                   AND r.labeled_at >= %s - INTERVAL '90 days'
                   AND (SELECT s.device_id FROM client_sessions s
                        WHERE s.client_id = r.client_id AND s.login_timestamp < r.created_at
-                       ORDER BY s.login_timestamp DESC LIMIT 1) = %s
+                       ORDER BY s.login_timestamp DESC, s.session_id DESC LIMIT 1) = %s
             """, (as_of, as_of, device))
             device_fraud_90d = cur.fetchone()[0]
         if ip:
@@ -195,13 +195,15 @@ def get_point_in_time_aggregates(client_id: int, as_of: datetime, phone_hash: st
                   AND r.labeled_at >= %s - INTERVAL '90 days'
                   AND (SELECT s.ip_address FROM client_sessions s
                        WHERE s.client_id = r.client_id AND s.login_timestamp < r.created_at
-                       ORDER BY s.login_timestamp DESC LIMIT 1) = %s
+                       ORDER BY s.login_timestamp DESC, s.session_id DESC LIMIT 1) = %s
             """, (as_of, as_of, ip))
             ip_fraud_90d = cur.fetchone()[0]
 
         accounts_per_phone = 1
         if phone_hash:
-            cur.execute("SELECT COUNT(*) FROM clients WHERE phone_hash = %s", (phone_hash,))
+            #только аккаунты, зарегистрированные ДО момента возврата (без утечки будущих клиентов)
+            cur.execute("SELECT COUNT(*) FROM clients WHERE phone_hash = %s AND created_at < %s",
+                        (phone_hash, as_of))
             accounts_per_phone = cur.fetchone()[0]
 
         cur.execute("SELECT created_at FROM clients WHERE client_id = %s", (client_id,))

@@ -31,6 +31,7 @@ for _stream in (sys.stdout, sys.stderr):
 import asyncio
 import json
 import re
+import threading
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
@@ -49,6 +50,7 @@ from psycopg2.extras import RealDictCursor
 #импорт сервиса фрода и енкодера признаков из внешнего модуля
 from onnx_pipeline_3_ import OnnxFraudService, conn_params as DB_PARAMS
 from test.feature_encoder import OneHotFeatureEncoder
+from rag.service import RagService
 
 #internal-токен для защиты ML API от прямых внешних вызовов (Go передаёт его в заголовке)
 INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
@@ -75,6 +77,8 @@ _qa_embeddings = None
 _bm25_index = None
 _qa_question_tokens = None
 _qa_answer_tokens = None
+_rag_service: Optional[RagService] = None
+_rag_lock = threading.Lock()
 
 #вспомогательная функция логирования в stderr
 def _log(msg: str):
@@ -145,9 +149,12 @@ class FraudPredictionResponse(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    mode: str = Field("hybrid", description="Режим ответа: hybrid (BM25+эмбеддинги) или rag (retrieval + генерация)")
 
 class ChatResponse(BaseModel):
     response: str
+    mode: Optional[str] = None
+    sources: Optional[List[Dict[str, Any]]] = None
     error: Optional[str] = None
 
 class LoadModelRequest(BaseModel):
@@ -513,6 +520,9 @@ def _init_chat_model(model_path: str, tokenizer_dir: Optional[str] = None) -> bo
         _chat_tokenizer.enable_truncation(max_length=128)
         _chat_session = ort.InferenceSession(model_path, providers=['CPUExecutionProvider'])
         _chat_input_names = [i.name for i in _chat_session.get_inputs()]
+        #если RAG-сервис уже создан — подключаем к нему эмбеддинги
+        if _rag_service is not None:
+            _rag_service.set_embedding_fn(_get_embedding)
         _log(f"[CHAT] Model ready. Inputs: {_chat_input_names}")
         return True
     except Exception as e:
@@ -674,6 +684,43 @@ async def chat_query_async(message: str, qa_path: Optional[str] = None, model_pa
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(_executor, chat_query, message, qa_path, model_path)
 
+
+#RAG-вариант ассистента: гибридный retrieval (BM25 + эмбеддинги BERT) + генерация по контексту
+def _get_rag_service() -> RagService:
+    global _rag_service
+    if _rag_service is None:
+        with _rag_lock:
+            if _rag_service is None:
+                script_dir = os.path.dirname(os.path.abspath(__file__))
+                qa_path = os.path.join(script_dir, 'other', 'qa.json')
+                if not os.path.exists(qa_path):
+                    qa_path = 'other/qa.json'
+                docs_dir = os.path.join(script_dir, 'other', 'rag_docs')
+                if not os.path.isdir(docs_dir):
+                    docs_dir = 'other/rag_docs'
+                emb_fn = _get_embedding if _chat_session is not None else None
+                _rag_service = RagService(qa_path=qa_path, docs_dir=docs_dir, embedding_fn=emb_fn)
+                _log(f"[RAG] corpus ready: {len(_rag_service.docs)} docs, sources={_rag_service.source_counts}, "
+                     f"llm={'on' if _rag_service.llm_fn is not None else 'off'}")
+    return _rag_service
+
+
+def rag_query(message: str) -> Dict[str, Any]:
+    try:
+        svc = _get_rag_service()
+        if _chat_session is not None and svc.embedding_fn is None:
+            svc.set_embedding_fn(_get_embedding)
+        return svc.answer(message)
+    except Exception as e:
+        _log(f"[ERROR] RAG query failed: {e}")
+        return {'answer': _chat_fallback(message), 'sources': [], 'mode': 'fallback',
+                'retrieved': 0, 'llm_used': False}
+
+
+async def rag_query_async(message: str) -> Dict[str, Any]:
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(_executor, rag_query, message)
+
 #управление жизненным циклом fastapi и автозагрузка моделей при старте
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -698,6 +745,31 @@ async def lifespan(app: FastAPI):
             _log(f"[WARNING] ⚠️  Fraud v4 model load failed at startup: {result.get('error')}")
     else:
         _log("[WARNING] ⚠️  Model files not found, skipping auto-load")
+    #автозагрузка BERT для эмбеддингов чата/RAG (семантический поиск работает сразу)
+    chat_model_path = "models/Bert.onnx"
+    if os.path.exists(chat_model_path):
+        if _init_chat_model(chat_model_path):
+            _log("[INFO] ✅ Chat/embedding model loaded at startup (Bert.onnx)")
+        else:
+            _log("[WARNING] Chat model not loaded, RAG/hybrid will use BM25 only")
+
+    #фоновый прогрев эмбеддингов (RAG-корпус + QA-база), чтобы первый запрос не ждал расчёта
+    if _chat_session is not None:
+        def _warmup_nlp():
+            try:
+                svc = _get_rag_service()
+                svc._ensure_embeddings()
+                _log(f"[RAG] embeddings warmup done ({len(svc.docs)} docs)")
+                if _qa_data is None and _chat_session is not None:
+                    script_dir = os.path.dirname(os.path.abspath(__file__))
+                    qa_path = os.path.join(script_dir, 'qa.json')
+                    if not os.path.exists(qa_path):
+                        qa_path = 'other/qa.json'
+                    if os.path.exists(qa_path):
+                        _load_qa_data(qa_path)
+            except Exception as e:
+                _log(f"[WARN] NLP warmup failed: {e}")
+        threading.Thread(target=_warmup_nlp, daemon=True, name='nlp-warmup').start()
     yield
     _log("[INFO] Shutting down FraudReturn Shield API...")
 
@@ -899,6 +971,7 @@ async def root():
             "load_model": "/api/load-models",
             "predict_fraud": "/api/predict-fraud",
             "chat": "/api/chat",
+            "chat_rag": "/api/chat/rag",
             "get_client": "/api/client/{client_id}",
             "get_orders": "/api/orders",
             "get_order": "/api/order/{order_id}"
@@ -912,7 +985,10 @@ async def health_check():
         "fraud_model_loaded": _fraud_service is not None or _fraud_session is not None,
         "fraud_v4_loaded": _fraud_service is not None,
         "chat_model_loaded": _chat_session is not None,
-        "qa_data_loaded": _qa_data is not None
+        "qa_data_loaded": _qa_data is not None,
+        "rag_ready": _rag_service is not None,
+        "rag_documents": len(_rag_service.docs) if _rag_service is not None else 0,
+        "rag_llm_enabled": bool(_rag_service is not None and _rag_service.llm_fn is not None),
     }
 
 @app.post("/api/load-models", response_model=LoadModelResponse)
@@ -968,13 +1044,26 @@ async def api_predict_fraud_v4(request: FraudV4PredictionRequest):
         _log(f"[ERROR] API predict fraud v4: {str(e)}")
         return FraudV4PredictionResponse(success=False, error=str(e))
 
-#обработчик чата с валидацией пустого сообщения и запуском асинхронного поиска
+#обработчик чата: mode=hybrid (старый BM25+эмбеддинги) или mode=rag (retrieval + генерация)
+async def _rag_chat_response(message: str) -> ChatResponse:
+    result = await rag_query_async(message)
+    return ChatResponse(response=result.get('answer', ''), mode=result.get('mode'),
+                        sources=result.get('sources', []), error=None)
+
 @app.post("/api/chat", response_model=ChatResponse)
 async def api_chat(request: ChatRequest):
     if not request.message.strip():
-        return ChatResponse(response="Пожалуйста, задайте вопрос.", error=None)
+        return ChatResponse(response="Пожалуйста, задайте вопрос.", mode=request.mode)
+    if (request.mode or '').strip().lower() == 'rag':
+        return await _rag_chat_response(request.message)
     response = await chat_query_async(request.message)
-    return ChatResponse(response=response, error=None)
+    return ChatResponse(response=response, mode='hybrid')
+
+@app.post("/api/chat/rag", response_model=ChatResponse)
+async def api_chat_rag(request: ChatRequest):
+    if not request.message.strip():
+        return ChatResponse(response="Пожалуйста, задайте вопрос.", mode='rag')
+    return await _rag_chat_response(request.message)
 
 #точка входа для запуска uvicorn сервера на всех интерфейсах
 if __name__ == "__main__":

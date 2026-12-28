@@ -53,15 +53,21 @@ class PointInTimeAggregator:
     """Считает агрегаты событий строго до момента возврата."""
 
     def __init__(self, ev: dict):
-        self.orders_by_client = self._group_sorted(ev['orders'], 'client_id', 'order_timestamp')
-        self.returns_by_client = self._group_sorted(ev['returns'], 'client_id', 'created_at')
-        self.tickets_by_client = self._group_sorted(ev['tickets'], 'client_id', 'created_at')
-        self.reviews_by_client = self._group_sorted(ev['reviews'], 'client_id', 'created_at')
-        self.cb_by_client = self._group_sorted(ev['chargebacks'], 'client_id', 'chargeback_date')
-        self.sessions_by_client = self._group_sorted(ev['sessions'], 'client_id', 'login_timestamp')
-        self.sessions_by_ip = self._group_sorted(ev['sessions'], 'ip_address', 'login_timestamp')
-        self.sessions_by_device = self._group_sorted(ev['sessions'], 'device_id', 'login_timestamp')
-        self.phone_counts = ev['clients'].groupby('phone_hash')['client_id'].nunique().to_dict()
+        #детерминированный тай-брейк по id: при равных timestamp train и SQL-инференс
+        #выбирают одну и ту же «последнюю» сессию/событие
+        self.orders_by_client = self._group_sorted(ev['orders'], 'client_id', 'order_timestamp', 'order_id')
+        self.returns_by_client = self._group_sorted(ev['returns'], 'client_id', 'created_at', 'return_id')
+        self.tickets_by_client = self._group_sorted(ev['tickets'], 'client_id', 'created_at', 'ticket_id')
+        self.reviews_by_client = self._group_sorted(ev['reviews'], 'client_id', 'created_at', 'review_id')
+        self.cb_by_client = self._group_sorted(ev['chargebacks'], 'client_id', 'chargeback_date', 'chargeback_id')
+        self.sessions_by_client = self._group_sorted(ev['sessions'], 'client_id', 'login_timestamp', 'session_id')
+        self.sessions_by_ip = self._group_sorted(ev['sessions'], 'ip_address', 'login_timestamp', 'session_id')
+        self.sessions_by_device = self._group_sorted(ev['sessions'], 'device_id', 'login_timestamp', 'session_id')
+        #телефон: только клиенты, зарегистрированные ДО момента возврата (иначе утечка будущих аккаунтов)
+        self.phone_created = {
+            ph: sorted(g['created_at'].tolist())
+            for ph, g in ev['clients'].groupby('phone_hash')
+        } if not ev['clients'].empty else {}
         self.clients = ev['clients'].set_index('client_id')
 
         #события подтверждённого фрода на устройстве/IP: (device/ip, labeled_at)
@@ -82,12 +88,13 @@ class PointInTimeAggregator:
             d.sort()
 
     @staticmethod
-    def _group_sorted(df, key, timecol):
+    def _group_sorted(df, key, timecol, tiebreak=None):
         out = {}
         if df.empty:
             return out
+        sort_cols = [timecol] + ([tiebreak] if tiebreak and tiebreak in df.columns else [])
         for k, g in df.groupby(key):
-            g = g.sort_values(timecol)
+            g = g.sort_values(sort_cols, kind='mergesort')
             out[k] = (g[timecol].tolist(), g.to_dict('records'))
         return out
 
@@ -160,7 +167,8 @@ class PointInTimeAggregator:
             'negative_reviews_30d': sum(1 for x in reviews if x.get('is_negative')),
             'accounts_per_ip': max(1, accounts_per_ip),
             'accounts_per_device': max(1, accounts_per_device),
-            'accounts_per_phone': int(self.phone_counts.get(phone_hash, 1)),
+            'accounts_per_phone': max(1, bisect.bisect_left(self.phone_created.get(phone_hash, []), t_return))
+                                   if phone_hash else 1,
             'ip_sessions_24h': ip_sessions_24h,
             'ip_sessions_7d': ip_sessions_7d,
             'device_is_emulator': emulator,
