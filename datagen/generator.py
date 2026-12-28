@@ -244,12 +244,17 @@ class ReturnFraudSimulator:
                 emulator = self.rng.random() < 0.01
                 first_seen = client['created_at']
             ts = order['order_timestamp'] - timedelta(hours=self.rng.randint(0, 48))
+            #сессия не может быть раньше регистрации аккаунта и позже самого заказа
+            min_ts = client['created_at'] + timedelta(minutes=self.rng.randint(1, 30))
+            ts = max(ts, min_ts)
+            if ts > order['order_timestamp']:
+                ts = order['order_timestamp']
             self.sessions.append({
                 'client_id': client['client_id'], 'ip_address': ip, 'device_id': device,
                 'device_fingerprint': hashlib.md5(device.encode()).hexdigest(),
                 'is_emulator': emulator, 'user_agent': 'Mozilla/5.0 (demo)',
                 'login_timestamp': ts, 'is_new_device': device != client['home_device'],
-                'device_first_seen_at': first_seen,
+                'device_first_seen_at': first_seen, 'created_at': ts,
             })
 
     def _gen_return(self, client, order, rid):
@@ -453,10 +458,11 @@ class ReturnFraudSimulator:
             ON CONFLICT (return_id) DO NOTHING""", self.returns)
         execute_batch(cur, """
             INSERT INTO client_sessions (client_id, ip_address, device_id, device_fingerprint,
-                is_emulator, user_agent, login_timestamp, is_new_device, device_first_seen_at)
+                is_emulator, user_agent, login_timestamp, is_new_device, device_first_seen_at,
+                created_at)
             VALUES (%(client_id)s, %(ip_address)s, %(device_id)s, %(device_fingerprint)s,
                 %(is_emulator)s, %(user_agent)s, %(login_timestamp)s, %(is_new_device)s,
-                %(device_first_seen_at)s)""", self.sessions)
+                %(device_first_seen_at)s, %(created_at)s)""", self.sessions)
         if self.tickets:
             execute_batch(cur, """
                 INSERT INTO support_tickets (client_id, order_id, subject, message_text,

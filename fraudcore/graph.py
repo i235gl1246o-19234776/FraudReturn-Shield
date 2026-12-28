@@ -158,15 +158,16 @@ def build_point_in_time_graph(clients, sessions, confirmed_returns, returns_to_s
     """
     events = []
     for cid, phone, created in clients:
-        events.append((created, 0, 'client', (int(cid), phone)))
+        events.append((created, 1, 'client', (int(cid), phone)))
     for cid, dev, ip, ts in sessions:
-        events.append((ts, 1, 'session', (int(cid), dev, ip)))
+        events.append((ts, 2, 'session', (int(cid), dev, ip)))
     for cid, labeled_at in confirmed_returns:
-        events.append((labeled_at, 2, 'fraud', int(cid)))
+        events.append((labeled_at, 3, 'fraud', int(cid)))
     for rid, cid, created in returns_to_score:
-        events.append((created, 3, 'query', (rid, int(cid))))
+        events.append((created, 0, 'query', (rid, int(cid))))
 
-    #при равном времени: клиент → сессия → метка → запрос (метка не видна самому событию)
+    #строгое «до момента возврата»: запрос (priority 0) обрабатывается РАНЬШЕ событий
+    #с тем же timestamp — клиент/сессия/метка в ту же секунду ещё не видны (как и в SQL `< as_of`)
     events.sort(key=lambda e: (e[0], e[1]))
     g = FraudGraph()
     out: Dict[int, Dict[str, float]] = {}

@@ -87,19 +87,20 @@ support_tickets, product_reviews, chargebacks, check_history, user_accounts
 7. **Fail-safe**: если ML-сервис недоступен, Go не одобряет возврат автоматически,
    а возвращает `REVIEW` с `scoreSource: "rules"`.
 
-### Метрики модели v6 (out-of-time test, 246 возвратов, фрод 34.6%)
+### Метрики модели v6 (out-of-time test, 236 возвратов, фрод 19.1%)
 
 | Модель | PR-AUC | ROC-AUC | Brier | Recall@FPR=1% | Expected cost@BLOCK |
 |---|---|---|---|---|---|
-| CatBoost base (без графа) | 0.9763 | 0.9885 | 0.0252 | 0.965 | 2600 |
-| CatBoost + граф | 0.9822 | 0.9890 | 0.0278 | 0.918 | **2150** |
-| Logistic Regression | 0.9833 | 0.9890 | **0.0203** | 0.976 | 2575 |
-| **MLP — чемпион по валидации** | **0.9868** | **0.9921** | 0.0380 | 0.965 | 2350 |
-| Ансамбль (val: 1.0·MLP) | **0.9868** | **0.9921** | 0.0380 | 0.965 | 2350 |
+| CatBoost base (без графа) | 0.9673 | 0.9953 | **0.0129** | 0.978 | 4475 |
+| CatBoost + граф | 0.9864 | **0.9976** | 0.0148 | 0.956 | 1775 |
+| Logistic Regression | 0.9665 | 0.9877 | 0.0162 | 0.956 | 2800 |
+| MLP | 0.9563 | 0.9809 | 0.0167 | 0.956 | 1975 |
+| **Ансамбль (0.7·CB + 0.1·MLP + 0.2·LogReg) — чемпион** | 0.9848 | 0.9964 | 0.0168 | 0.956 | **725** |
 
-- Выбор на валидации: `mlp` cost 1325 (лучший), `catboost_base` 1650, `catboost_graph` 1725, `logreg` 2200.
-- Граф улучшает CatBoost: cost 2600 → 2150 (−17%), PR-AUC 0.9763 → 0.9822; на тесте CatBoost+граф —
-  лучший по ожидаемым потерям.
+- Выбор на валидации: `ensemble` cost 500 (лучший), `mlp` 1700, `catboost_graph` 2050, `logreg` 2875, `catboost_base` 5775.
+- Граф улучшает CatBoost: cost 4475 → 1775 (−60%), PR-AUC 0.9673 → 0.9864.
+- Аудит утечек в будущее: [docs/LEAKAGE_AUDIT.md](docs/LEAKAGE_AUDIT.md) (исправлены `accounts_per_phone`,
+  строгое `< as_of` в графе, тай-брейк сессий, fallback на итоговые поля клиента).
 - Подробности, ограничения и идеи следующих архитектур (GNN, sequence-модели, NLP-детектор угроз,
   stacking, PU-learning): [docs/MODEL_V6.md](docs/MODEL_V6.md), предыдущая итерация: [docs/MODEL_V5.md](docs/MODEL_V5.md).
 
@@ -152,13 +153,14 @@ discount_fraud, damage_fraud, points_fraud. `employee_returns_fraud` — вну�
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest        # Windows: .venv\Scripts\pip
-pytest tests/ -v                                         # 44 теста
+pytest tests/ -v                                         # 50 тестов
 ```
 
 Тесты: `tests/test_fraudcore.py` (контракт признаков, политика), `tests/test_graph.py` (граф,
 point-in-time, утечки меток), `tests/test_pipeline_smoke.py` (v6 инференс, калибровка, аномалия),
 `tests/test_datagen.py` (таксономия и инварианты генератора), `tests/test_rag.py` (RAG: retrieval,
-abstain, LLM-мок, источники).
+abstain, LLM-мок, источники), `tests/test_leakage.py` (утечки в будущее: point-in-time агрегаты,
+граф, телефон, тай-брейк сессий). Интеграционная проверка утечек на БД: `python scripts/leakage_check.py`.
 
 ### Данные и переобучение модели
 
@@ -244,3 +246,4 @@ FraudReturn Shield объединяет данные о клиентах, зак
 - [docs/MODEL_V5.md](docs/MODEL_V5.md) — предыдущая итерация (честные данные, fraudcore)
 - [docs/REFERENCES.md](docs/REFERENCES.md) — первоисточник таксономии и аудит генераторов
 - [docs/RAG.md](docs/RAG.md) — RAG-вариант чат-ассистента: retrieval, генерация, LLM, ограничения
+- [docs/LEAKAGE_AUDIT.md](docs/LEAKAGE_AUDIT.md) — аудит утечек в будущее и исправления

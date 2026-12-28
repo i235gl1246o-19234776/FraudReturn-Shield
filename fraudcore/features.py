@@ -109,12 +109,10 @@ def build_features(raw: Mapping, agg: Optional[Mapping] = None) -> dict:
     agg = agg or {}
     f = {}
 
-    #--- профиль клиента (point-in-time, если есть агрегаты) ---
-    orders_before = agg.get('orders_before', raw.get('total_orders'))
-    returns_before = agg.get('returns_before', raw.get('total_returns'))
+    #--- профиль клиента: ТОЛЬКО point-in-time агрегаты (agg), без raw-полей clients.total_orders и т.п. ---
     f['account_age_days'] = _num(raw.get('account_age_days'), DEFAULTS['account_age_days'])
-    f['total_purchases'] = max(0, int(_num(orders_before, 1)))
-    f['total_returns'] = max(0, int(_num(returns_before, 0)))
+    f['total_purchases'] = max(0, int(_num(agg.get('orders_before'), 1)))
+    f['total_returns'] = max(0, int(_num(agg.get('returns_before'), 0)))
     f['customer_return_rate'] = round(
         f['total_returns'] / max(f['total_purchases'], 1), 4)
     f['avg_order_amount'] = _num(raw.get('avg_order_amount'), DEFAULTS['avg_order_amount'])
