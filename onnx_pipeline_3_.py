@@ -1,21 +1,26 @@
-#Инференс-пайплайн v5: признаки считает ОБЩИЙ fraudcore (train=serve),
-#агрегаты событий из БД строго до момента возврата (point-in-time).
-import pandas as pd
-import numpy as np
+#Инференс-пайплайн v6.1: признаки считает ОБЩИЙ fraudcore (train=serve),
+#агрегаты и граф — строго до момента возврата (point-in-time),
+#артефакты проверяются по manifest.json (SHA-256, комплектность, веса ансамбля).
+import os
+import json
+import warnings
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Dict, List
+
 import joblib
-import warnings
-import json
+import numpy as np
+import pandas as pd
 import psycopg2
-import os
-from contextlib import contextmanager
 
 from fraudcore.features import (
     build_features, NUMERIC_FEATURES, GRAPH_FEATURES, ALL_NUMERIC_FEATURES, CATEGORICAL_FEATURES,
 )
-from fraudcore.graph import build_snapshot_graph, GRAPH_DEFAULTS
-from fraudcore.policy import decide, rule_veto, risk_level, cost_threshold
+from fraudcore.graph import build_snapshot_graph, GRAPH_DEFAULTS, graph_unavailable_features
+from fraudcore.policy import decide, decide_detailed, rule_veto, risk_level, thresholds, config_from_dict
+from fraudcore.artifacts import (
+    load_manifest, verify_file, verify_required, validate_ensemble_config, ArtifactError,
+)
 
 try:
     from test.feature_encoder import OneHotFeatureEncoder
@@ -31,15 +36,10 @@ conn_params = {
     'port': int(os.getenv('DB_PORT', '5432')),
     'database': os.getenv('DB_NAME', 'fraudreturn'),
     'user': os.getenv('DB_USER', 'postgres'),
-    'password': os.getenv('DB_PASSWORD', 'postgres')
+    'password': os.getenv('DB_PASSWORD', 'postgres'),
 }
 
-MODEL_DIR = os.getenv('MODEL_DIR', 'models/v6')
-METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v6.json")
-ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v6.pkl")
-ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v6.pkl")
-OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v6.pkl")
-CBM_PATH = os.path.join(MODEL_DIR, "catboost_v6.cbm")
+DEFAULT_MODEL_DIR = os.getenv('MODEL_DIR', 'models/v6.1')
 
 
 @contextmanager
@@ -77,14 +77,16 @@ def get_transaction_features(return_id: int) -> pd.DataFrame:
 
 
 def get_graph_features(client_id: int, as_of: datetime) -> Dict:
-    """Граф мошенничества на момент as_of (та же логика, что в обучении: fraudcore.graph)."""
+    """Граф мошенничества на момент as_of (та же логика, что в обучении: fraudcore.graph).
+    При ошибке возвращает graph_available=0 (деградация явная, не маскируется нулями)."""
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT client_id, phone_hash FROM clients WHERE created_at < %s", (as_of,))
+            cur.execute(
+                "SELECT client_id, phone_hash, created_at FROM clients WHERE created_at < %s", (as_of,))
             clients = cur.fetchall()
             cur.execute(
-                "SELECT client_id, device_id, ip_address FROM client_sessions "
+                "SELECT client_id, device_id, ip_address, login_timestamp FROM client_sessions "
                 "WHERE login_timestamp < %s", (as_of,))
             sessions = cur.fetchall()
             cur.execute(
@@ -93,14 +95,14 @@ def get_graph_features(client_id: int, as_of: datetime) -> Dict:
             confirmed = [r[0] for r in cur.fetchall()]
             cur.close()
         g = build_snapshot_graph(clients, sessions, confirmed)
-        return g.features_for(client_id)
+        return g.features_for(client_id, at=as_of)
     except Exception as e:
         print(f"[WARN] graph features unavailable: {e}")
-        return dict(GRAPH_DEFAULTS)
+        return graph_unavailable_features()
 
 
 def get_point_in_time_aggregates(client_id: int, as_of: datetime, phone_hash: str = None) -> Dict:
-    """Агрегаты событий СТРОГО до as_of — те же определения, что в training.train_v5."""
+    """Агрегаты событий СТРОГО до as_of — те же определения, что в training."""
     with get_db_connection() as conn:
         cur = conn.cursor()
 
@@ -250,7 +252,6 @@ class ProductionFeatureEngineer:
                          agg: Dict = None) -> Dict:
         raw = dict(raw_data)
         agg = dict(agg) if agg else {}
-        #point-in-time возраст и средний чек, если посчитаны
         if agg.get('account_age_days_pit') is not None:
             raw['account_age_days'] = agg['account_age_days_pit']
         if agg.get('avg_order_amount_pit') is not None:
@@ -264,98 +265,191 @@ class ProductionFeatureEngineer:
 
 
 class OnnxFraudService:
+    """Сервис скоринга v6.1. Загружает артефакты ТОЛЬКО после проверки manifest (SHA-256,
+    комплектность, веса ансамбля). Неполный ансамбль/битый файл → ошибка запуска;
+    явный fallback возможен только если он описан в manifest и ALLOW_EXPLICIT_FALLBACK=1."""
+
     def __init__(self, model_dir: str = ""):
-        global MODEL_DIR, METADATA_PATH, ANOMALY_SCALER_PATH, ANOMALY_MODEL_PATH, OHE_ENCODER_PATH, CBM_PATH
-        if model_dir:
-            MODEL_DIR = model_dir
-        METADATA_PATH = os.path.join(MODEL_DIR, "metadata_v6.json")
-        ANOMALY_SCALER_PATH = os.path.join(MODEL_DIR, "scaler_v6.pkl")
-        ANOMALY_MODEL_PATH = os.path.join(MODEL_DIR, "anomaly_model_v6.pkl")
-        OHE_ENCODER_PATH = os.path.join(MODEL_DIR, "ohe_encoder_v6.pkl")
-        CBM_PATH = os.path.join(MODEL_DIR, "catboost_v6.cbm")
+        self.model_dir = model_dir or DEFAULT_MODEL_DIR
+        self.degraded = False
+        self.warnings: List[str] = []
         self._load_models()
         self.feature_engineer = ProductionFeatureEngineer()
-        print(f"[OK] OnnxFraudService initialized (v6, champion={self.champion})")
+        print(f"[OK] OnnxFraudService initialized (v{self.model_version}, champion={self.champion}, "
+              f"degraded={self.degraded})")
 
+    #--- загрузка и проверка ---
     def _load_models(self):
-        required = {
-            'metadata': METADATA_PATH, 'encoder': OHE_ENCODER_PATH,
-            'scaler': ANOMALY_SCALER_PATH, 'anomaly_model': ANOMALY_MODEL_PATH,
-            'catboost': CBM_PATH,
-        }
-        missing = [name for name, path in required.items() if not os.path.exists(path)]
-        if missing:
-            raise FileNotFoundError(
-                f"Отсутствуют файлы моделей: {', '.join(missing)}\n"
-                f"Обучите модель: python -m training.train_v6 (MODEL_DIR='{MODEL_DIR}')"
-            )
-        print(f"Загрузка моделей из {MODEL_DIR}...")
-        with open(METADATA_PATH, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
-        self.champion = self.metadata.get('champion', 'catboost_graph')
-        self.ensemble_weights = self.metadata.get('ensemble_weights', {})
-        self.feature_columns = self.metadata.get('feature_columns', [])
-        self.numeric_columns = self.metadata.get('numeric_columns', ALL_NUMERIC_FEATURES)
-        self.base_columns = [c for c in self.feature_columns
-                             if c not in set(self.metadata.get('graph_features', GRAPH_FEATURES))]
-        self.threshold = self.metadata.get('optimal_threshold', cost_threshold())
-        self.review_band_ratio = self.metadata.get('review_band_ratio', 0.5)
-        self.anomaly_threshold = self.metadata.get('anomaly_threshold', -0.1)
-        print(f"   metadata: {len(self.feature_columns)} признаков, "
-              f"графовых {len(self.metadata.get('graph_features', []))}, порог {self.threshold:.3f}")
+        md = self.model_dir
+        manifest = load_manifest(md)
+        self.manifest = manifest
+        self.model_version = manifest['model_version']
+        self.feature_schema_version = manifest['feature_schema_version']
+        self.policy_version = manifest.get('policy_version')
+        try:
+            self._load_from_manifest(manifest)
+            self.degraded = False
+        except Exception as exc:
+            fallback = manifest.get('fallback')
+            if os.getenv('ALLOW_EXPLICIT_FALLBACK', '0') == '1' and fallback:
+                self._load_explicit_fallback(manifest, fallback)
+                self.degraded = True
+                self.warnings.append(f'fallback_used: {exc}')
+                print(f"[WARN] Основные артефакты недоступны ({exc}); использован явный fallback: {self.champion}")
+            else:
+                raise
 
-        self.encoder = OneHotFeatureEncoder.load(OHE_ENCODER_PATH)
-        self.scaler = joblib.load(ANOMALY_SCALER_PATH)
-        self.iforest = joblib.load(ANOMALY_MODEL_PATH)
+    def _load_policy_and_meta(self, manifest):
+        md = self.model_dir
+        with open(verify_file(md, manifest, 'metadata'), 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+        with open(verify_file(md, manifest, 'policy'), 'r', encoding='utf-8') as f:
+            policy_doc = json.load(f)
+        if meta.get('feature_schema_version') not in (None, manifest['feature_schema_version']):
+            raise ArtifactError('metadata feature_schema_version != manifest')
+        cfg = config_from_dict(policy_doc.get('config', {}))
+        return meta, policy_doc, cfg
+
+    def _load_from_manifest(self, manifest):
+        md = self.model_dir
+        required_paths = verify_required(md, manifest)  # все required-файлы + SHA-256
+        meta, policy_doc, cfg = self._load_policy_and_meta(manifest)
+        self.metadata = meta
+        self.policy_doc = policy_doc
+        self.policy_cfg = cfg
+        self.feature_columns = meta['feature_columns']
+        self.numeric_columns = meta.get('numeric_columns', ALL_NUMERIC_FEATURES)
+        self.graph_features = meta.get('graph_features', GRAPH_FEATURES)
+        self.base_columns = [c for c in self.feature_columns if c not in set(self.graph_features)]
+        self.anomaly_threshold = meta.get('anomaly_threshold', -0.1)
+
+        self.encoder = OneHotFeatureEncoder.load(required_paths['encoder'])
+        self.scaler = joblib.load(required_paths['scaler'])
+        self.iforest = joblib.load(required_paths['anomaly_model'])
+        self.calibrators = joblib.load(required_paths['calibrators'])
+        if not isinstance(self.calibrators, dict):
+            raise ArtifactError('calibrators file must contain a dict {model_name: calibrator}')
 
         from catboost import CatBoostClassifier
-        self.pattern_model = CatBoostClassifier()
-        self.pattern_model.load_model(CBM_PATH)
-        print(f"   catboost: {self.pattern_model.tree_count_} деревьев")
+        #какие модели обязательны
+        if manifest['champion'] == 'ensemble':
+            weights = validate_ensemble_config(manifest)
+            members = list(manifest['ensemble_members'])
+            self.ensemble_weights = weights
+            self.ensemble_calibrator = None
+            ens_cal = manifest.get('ensemble_calibrator')
+            if ens_cal:
+                self.ensemble_calibrator = joblib.load(verify_file(md, manifest, 'ensemble_calibrator'))
+            self.champion = 'ensemble'
+        else:
+            members = [manifest['champion']]
+            self.ensemble_weights = None
+            self.ensemble_calibrator = None
+            self.champion = manifest['champion']
 
-        #дополнительные члены ансамбля (нейросеть MLP и логистическая регрессия)
-        self.extra_models = {}
-        models_meta = self.metadata.get('models', {})
-        for name in ('mlp', 'logreg'):
-            path = os.path.join(MODEL_DIR, models_meta.get(name, {}).get('file', f'{name}_v6.pkl'))
-            if os.path.exists(path):
-                self.extra_models[name] = joblib.load(path)
-        cal_path = os.path.join(MODEL_DIR, 'calibrators_v6.pkl')
-        self.calibrators = joblib.load(cal_path) if os.path.exists(cal_path) else {}
-        ens_cal_path = os.path.join(MODEL_DIR, 'calibrator_ensemble_v6.pkl')
-        self.ensemble_calibrator = joblib.load(ens_cal_path) if os.path.exists(ens_cal_path) else None
-        print("Все модели загружены успешно")
+        for m in members:
+            if m not in self.calibrators:
+                raise ArtifactError(f'calibrator missing for ensemble/model member "{m}"')
+        self.required_members = members
+        self.members = {}
+        #catboost грузим всегда (нужен для SHAP и как член ансамбля/fallback), если он в files
+        to_load = list(dict.fromkeys(members + ['catboost']))
+        for m in to_load:
+            if m == 'catboost':
+                path = verify_file(md, manifest, 'catboost')
+                clf = CatBoostClassifier()
+                clf.load_model(path)
+                self.members['catboost'] = clf
+            elif m in ('mlp', 'logreg'):
+                self.members[m] = joblib.load(verify_file(md, manifest, m))
+            else:
+                raise ArtifactError(f'unknown model member: {m}')
+        self.pattern_model = self.members.get('catboost')
+        thr_review, thr_block = thresholds(self.policy_cfg)
+        self.review_threshold = thr_review
+        self.threshold = thr_block
+        print(f"   manifest: v{self.model_version}, schema {self.feature_schema_version}, "
+              f"champion={self.champion}, members={members}, thresholds=({thr_review:.4f}, {thr_block:.4f})")
 
+    def _load_explicit_fallback(self, manifest, fallback: Dict):
+        """Явный fallback из manifest: один проверенный файл модели + его собственный калибратор.
+        Никакого «выкинуть отсутствующего члена ансамбля и продолжить со старым калибратором»."""
+        md = self.model_dir
+        model_name = fallback.get('model')
+        cal_name = fallback.get('calibrator', model_name)
+        if model_name not in ('catboost', 'mlp', 'logreg'):
+            raise ArtifactError(f'fallback model must be single model (catboost|mlp|logreg), got {model_name}')
+        meta, policy_doc, cfg = self._load_policy_and_meta(manifest)
+        self.metadata = meta
+        self.policy_doc = policy_doc
+        self.policy_cfg = cfg
+        self.feature_columns = meta['feature_columns']
+        self.numeric_columns = meta.get('numeric_columns', ALL_NUMERIC_FEATURES)
+        self.graph_features = meta.get('graph_features', GRAPH_FEATURES)
+        self.base_columns = [c for c in self.feature_columns if c not in set(self.graph_features)]
+        self.anomaly_threshold = meta.get('anomaly_threshold', -0.1)
+        self.encoder = OneHotFeatureEncoder.load(verify_file(md, manifest, 'encoder'))
+        self.scaler = joblib.load(verify_file(md, manifest, 'scaler'))
+        self.iforest = joblib.load(verify_file(md, manifest, 'anomaly_model'))
+        cals = joblib.load(verify_file(md, manifest, 'calibrators'))
+        if cal_name not in cals:
+            raise ArtifactError(f'fallback calibrator "{cal_name}" not found in calibrators file')
+        self.calibrators = cals
+        self.members = {}
+        if model_name == 'catboost':
+            from catboost import CatBoostClassifier
+            clf = CatBoostClassifier()
+            clf.load_model(verify_file(md, manifest, 'catboost'))
+            self.members['catboost'] = clf
+            self.pattern_model = clf
+        else:
+            self.members[model_name] = joblib.load(verify_file(md, manifest, model_name))
+            self.pattern_model = None
+        self.required_members = [model_name]
+        self.champion = model_name
+        self.ensemble_weights = None
+        self.ensemble_calibrator = None
+        self.review_threshold, self.threshold = thresholds(self.policy_cfg)
+
+    #--- инференс ---
     def _apply_calibrator(self, name: str, proba: float) -> float:
-        cal = self.calibrators.get(name)
-        if cal is None:
-            return float(np.clip(proba, 0.0, 1.0))
-        return float(np.clip(cal.predict([proba])[0], 0.0, 1.0))
+        cal = self.calibrators[name]
+        p = cal.predict([proba])
+        return float(np.clip(p[0], 0.0, 1.0))
 
     def _member_probabilities(self, X_df: pd.DataFrame) -> Dict[str, float]:
-        """Калиброванные вероятности членов ансамбля."""
-        out = {}
-        cat_cols = self.base_columns if self.champion == 'catboost_base' else self.feature_columns
-        out['catboost'] = self._apply_calibrator('catboost', float(self.pattern_model.predict_proba(X_df[cat_cols])[0][1]))
-        for name, model in self.extra_models.items():
-            try:
-                out[name] = self._apply_calibrator(name, float(model.predict_proba(X_df[self.feature_columns])[0][1]))
-            except Exception as e:
-                print(f"[WARN] {name} inference failed: {e}")
+        """Калиброванные вероятности обязательных членов. Ошибка любой модели — исключение."""
+        out: Dict[str, float] = {}
+        for name in self.required_members:
+            model = self.members[name]
+            cols = self.base_columns if name == 'catboost_base' else self.feature_columns
+            raw = float(model.predict_proba(X_df[cols])[0][1])
+            out[name] = self._apply_calibrator(name, raw)
         return out
 
     def _probability(self, X_df: pd.DataFrame):
         members = self._member_probabilities(X_df)
-        if self.champion == 'ensemble' and 'catboost' in members:
-            members_all = self.ensemble_weights
-            blend = sum(members_all.get(k, 0.0) * members[k] for k in members if k in members_all)
+        if self.champion == 'ensemble':
+            blend = sum(self.ensemble_weights[k] * members[k] for k in self.ensemble_weights)
             if self.ensemble_calibrator is not None:
                 blend = float(np.clip(self.ensemble_calibrator.predict([blend])[0], 0.0, 1.0))
-            return blend, members
-        name = self.champion.replace('_graph', '').replace('_base', '')
-        if name in members:
-            return members[name], members
-        return members.get('catboost', 0.0), members
+            return float(blend), members
+        return float(members[self.champion]), members
+
+    def _top_features(self, X_df: pd.DataFrame, k: int = 5):
+        if self.pattern_model is None:
+            return []
+        try:
+            from catboost import Pool
+            shap_vals = self.pattern_model.get_feature_importance(data=Pool(X_df), type='ShapValues')
+            row_vals = shap_vals[0]
+            contributions = {col: float(row_vals[i]) for i, col in enumerate(self.feature_columns)}
+            top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:k]
+            return [{"feature": feat, "contribution": round(val, 4),
+                     "effect": "повышает риск" if val > 0 else "снижает риск"} for feat, val in top]
+        except Exception as e:
+            print(f"[WARN] SHAP skipped: {e}")
+            return []
 
     def _run_inference(self, features: Dict, return_id: int, order_id: int, client_id: int) -> Dict:
         encoded = self.encoder.transform_single(features)
@@ -363,22 +457,7 @@ class OnnxFraudService:
         X_df = pd.DataFrame([X_dict]).reindex(columns=self.feature_columns, fill_value=0.0)
 
         prob_fraud, member_probs = self._probability(X_df)
-
-        top_contributions = []
-        try:
-            from catboost import Pool
-            cat_cols = self.base_columns if self.champion == 'catboost_base' else self.feature_columns
-            shap_vals = self.pattern_model.get_feature_importance(data=Pool(X_df[cat_cols]), type='ShapValues')
-            row_vals = shap_vals[0]
-            contributions = {col: float(row_vals[i]) for i, col in enumerate(cat_cols)}
-            top_5 = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:5]
-            top_contributions = [
-                {"feature": feat, "contribution": round(val, 4),
-                 "effect": "повышает риск" if val > 0 else "снижает риск"}
-                for feat, val in top_5
-            ]
-        except Exception as e:
-            print(f"[WARN] Объяснение пропущено: {e}")
+        top_contributions = self._top_features(X_df)
 
         anomaly_score, is_anomaly = 0.0, False
         if self.numeric_columns and all(c in X_df.columns for c in self.numeric_columns):
@@ -386,8 +465,17 @@ class OnnxFraudService:
             anomaly_score = float(self.iforest.score_samples(X_scaled)[0])
             is_anomaly = anomaly_score < self.anomaly_threshold
 
-        #единая политика решений (fraudcore.policy): калиброванная вероятность + независимые сигналы
-        decision = decide(prob_fraud, is_anomaly=bool(is_anomaly), rule_veto=rule_veto(features))
+        #деградация: граф недоступен -> явный статус + запрет авто-одобрения
+        graph_available = float(features.get('graph_available', 0.0)) >= 0.5
+        run_warnings = list(self.warnings)
+        if not graph_available:
+            run_warnings.append('graph_unavailable')
+        degraded = bool(self.degraded or not graph_available)
+
+        decision = decide(prob_fraud, is_anomaly=bool(is_anomaly), rule_veto=rule_veto(features),
+                          graph_available=graph_available, cfg=self.policy_cfg)
+        detail = decide_detailed(prob_fraud, is_anomaly=bool(is_anomaly), rule_veto=rule_veto(features),
+                                 graph_available=graph_available, cfg=self.policy_cfg)
 
         return {
             "return_id": int(return_id), "client_id": int(client_id), "order_id": int(order_id),
@@ -395,8 +483,15 @@ class OnnxFraudService:
             "member_probabilities": {k: round(v, 4) for k, v in member_probs.items()},
             "anomaly_score": round(anomaly_score, 4), "is_anomaly": bool(is_anomaly),
             "combined_score": round(prob_fraud, 4),
-            "decision": decision, "top_features": top_contributions,
-            "model_version": self.metadata.get('model_version', 'v6'),
+            "decision": decision,
+            "decision_detail": detail,
+            "graph_available": bool(graph_available),
+            "degraded": degraded,
+            "warnings": run_warnings,
+            "top_features": top_contributions,
+            "model_version": self.model_version,
+            "feature_schema_version": self.feature_schema_version,
+            "policy_version": self.policy_version,
             "champion": self.champion,
             "timestamp": datetime.now().isoformat(),
         }

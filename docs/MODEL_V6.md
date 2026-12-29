@@ -1,5 +1,8 @@
 # Модель v6: граф мошенничества + сравнение архитектур + калибровка + единая политика
 
+> **Актуальная версия — v6.1** (строгий manifest/SHA-256, rolling OOF split, трёхвариантная cost-policy,
+> временной граф, 5 seeds/CI): см. `docs/MODEL_V6_1.md` и `docs/MODEL_CARD.md`. Этот документ — история v6.
+
 Дата: 2026-12-28. Артефакты: `models/v6/`. Обучение: `python -m training.train_v6 --out models/v6`.
 Сырые цифры сравнения: `docs/reports/model_comparison_v6.json`.
 Синтетические данные и таксономия: `docs/REFERENCES.md` (Zhang et al., 2023, Table 2 — 10 типов

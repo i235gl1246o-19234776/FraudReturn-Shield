@@ -56,13 +56,19 @@ from rag.service import RagService
 INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
 #разрешённые источники CORS (веб-интерфейс Go)
 CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:8083,http://127.0.0.1:8083').split(',') if o.strip()]
-#whitelist моделей: загрузка произвольных путей запрещена (pickle = риск RCE)
-ALLOWED_MODEL_FILES = {
-    'fraud_model_v6.onnx', 'fraud_model_v6.cbm', 'catboost_v6.cbm',
-    'fraud_model_v5.onnx', 'fraud_model_v5.cbm',
-    'fraud_model_v4_27patterns.onnx', 'fraud_model_v4_27patterns.cbm',
-    'Bert.onnx', 'model.onnx',
+#whitelist моделей: загрузка произвольных путей запрещена (pickle = риск RCE).
+#имя файла -> фиксированный относительный путь в репозитории
+ALLOWED_MODEL_PATHS = {
+    'fraud_model_v6.1.onnx': 'models/v6.1/fraud_model_v6.1.onnx',
+    'fraud_model_v6.1.cbm': 'models/v6.1/catboost_v6.1.cbm',
+    'fraud_model_v6.onnx': 'models/v6/fraud_model_v6.onnx',
+    'fraud_model_v6.cbm': 'models/v6/catboost_v6.cbm',
+    'fraud_model_v5.onnx': 'models/v5/fraud_model_v5.onnx',
+    'fraud_model_v5.cbm': 'models/v5/fraud_model_v5.cbm',
+    'Bert.onnx': 'models/Bert.onnx',
+    'model.onnx': 'models/model.onnx',
 }
+ALLOWED_MODEL_FILES = set(ALLOWED_MODEL_PATHS.keys())
 
 #глобальные переменные: пул потоков, сессии моделей, данные чата и BM25
 _executor = ThreadPoolExecutor(max_workers=4)
@@ -209,7 +215,7 @@ class FraudPayloadRequest(BaseModel):
     has_wear: bool = False
     return_reason: str = "Не подошел размер"
 
-#расширенный ответ предсказания фрода v4 с детальной информацией
+#расширенный ответ предсказания фрода v6.1 с детальной информацией
 class FraudV4PredictionResponse(BaseModel):
     success: bool
     return_id: Optional[int] = None
@@ -220,8 +226,16 @@ class FraudV4PredictionResponse(BaseModel):
     is_anomaly: Optional[bool] = None
     combined_score: Optional[float] = None
     decision: Optional[str] = None
+    decision_detail: Optional[Dict[str, Any]] = None
     top_features: Optional[List[Dict[str, Any]]] = None
     model_version: Optional[str] = None
+    feature_schema_version: Optional[str] = None
+    policy_version: Optional[str] = None
+    champion: Optional[str] = None
+    member_probabilities: Optional[Dict[str, float]] = None
+    graph_available: Optional[bool] = None
+    degraded: Optional[bool] = None
+    warnings: Optional[List[str]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
 
@@ -229,28 +243,23 @@ class LoadModelResponse(BaseModel):
     success: bool
     error: Optional[str] = None
 
-#функции загрузки моделей: v4 через OnnxFraudService и легаси через onnxruntime/catboost
-def load_fraud_model_v4(onnx_path: str, metadata_path: str,
-                        anomaly_scaler_path: str, anomaly_model_path: str,
+#загрузка модели v6.1: директория модели определяется по manifest.json, все артефакты
+#проверяются по SHA-256; при неполном ансамбле/битом файле — ошибка (без неявной деградации)
+def load_fraud_model_v4(onnx_path: str, metadata_path: Optional[str] = None,
+                        anomaly_scaler_path: Optional[str] = None,
+                        anomaly_model_path: Optional[str] = None,
                         db_connection_string: Optional[str] = None) -> Dict[str, Any]:
     global _fraud_service
     try:
-        #проверка существования всех необходимых файлов моделей
-        if not os.path.exists(onnx_path):
-            return {'success': False, 'error': f'ONNX file not found: {onnx_path}'}
-        if not os.path.exists(metadata_path):
-            return {'success': False, 'error': f'Metadata file not found: {metadata_path}'}
-        if not os.path.exists(anomaly_scaler_path):
-            return {'success': False, 'error': f'Anomaly scaler not found: {anomaly_scaler_path}'}
-        if not os.path.exists(anomaly_model_path):
-            return {'success': False, 'error': f'Anomaly model not found: {anomaly_model_path}'}
-        #инициализация сервиса фрода
-        base_dir = os.path.dirname(onnx_path) or 'models'
+        base_dir = os.path.dirname(onnx_path) or 'models/v6.1'
+        if not os.path.exists(os.path.join(base_dir, 'manifest.json')):
+            return {'success': False, 'error': f'manifest.json not found in {base_dir}'}
         _fraud_service = OnnxFraudService(model_dir=base_dir)
-        _log(f"[INFO] Fraud v4 model loaded via OnnxFraudService: {onnx_path}")
+        _log(f"[INFO] Fraud model loaded via OnnxFraudService: v{_fraud_service.model_version}, "
+             f"champion={_fraud_service.champion}, degraded={_fraud_service.degraded}")
         return {'success': True}
     except Exception as e:
-        _log(f"[ERROR] Fraud v4 load: {str(e)}")
+        _log(f"[ERROR] Fraud model load: {str(e)}")
         return {'success': False, 'error': str(e)}
 
 def load_fraud_model_legacy(model_path: str) -> Dict[str, Any]:
@@ -275,29 +284,12 @@ def load_fraud_model_legacy(model_path: str) -> Dict[str, Any]:
         _log(f"[ERROR] Fraud legacy load: {str(e)}")
         return {'success': False, 'error': str(e)}
 
-#выбор стратегии загрузки модели с проверкой на git-lfs заглушки
+#загрузка модели: приоритет — manifest-артефакты (v6.x); иначе legacy ONNX/CatBoost
 def load_fraud_model(model_path: str, use_v4: bool = True) -> Dict[str, Any]:
-    if use_v4 and model_path.endswith('.onnx'):
-        try:
-            with open(model_path, 'rb') as f:
-                header = f.read(20)
-                if b'git-lfs' in header or not header.startswith(b'\x08'):
-                    _log(f"[WARN] {model_path} is not a valid ONNX file (Git LFS placeholder?), using legacy mode")
-                    return load_fraud_model_legacy(model_path.replace('.onnx', '.cbm'))
-        except Exception:
-            pass
-        base_dir = os.path.dirname(model_path) or 'models/v6'
-        metadata_path = os.path.join(base_dir, 'metadata_v6.json')
-        anomaly_scaler_path = os.path.join(base_dir, 'scaler_v6.pkl')
-        anomaly_model_path = os.path.join(base_dir, 'anomaly_model_v6.pkl')
-        return load_fraud_model_v4(
-            onnx_path=model_path,
-            metadata_path=metadata_path,
-            anomaly_scaler_path=anomaly_scaler_path,
-            anomaly_model_path=anomaly_model_path
-        )
-    else:
-        return load_fraud_model_legacy(model_path)
+    base_dir = os.path.dirname(model_path) or 'models/v6.1'
+    if use_v4 and os.path.exists(os.path.join(base_dir, 'manifest.json')):
+        return load_fraud_model_v4(onnx_path=model_path)
+    return load_fraud_model_legacy(model_path)
 
 #асинхронная обертка для загрузки моделей без блокировки event loop
 async def load_fraud_model_async(model_path: str, use_v4: bool = True) -> Dict[str, Any]:
@@ -725,26 +717,17 @@ async def rag_query_async(message: str) -> Dict[str, Any]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log("[INFO] Starting FraudReturn Shield API...")
-    onnx_path = "models/v6/fraud_model_v6.onnx"
-    metadata_path = "models/v6/metadata_v6.json"
-    anomaly_scaler_path = "models/v6/scaler_v6.pkl"
-    anomaly_model_path = "models/v6/anomaly_model_v6.pkl"
-    if os.path.exists(onnx_path) and os.path.exists(metadata_path) and \
-       os.path.exists(anomaly_scaler_path) and os.path.exists(anomaly_model_path):
-        _log(f"[INFO] Auto-loading Fraud v4 model: {onnx_path}")
-        result = load_fraud_model_v4(
-            onnx_path=onnx_path,
-            metadata_path=metadata_path,
-            anomaly_scaler_path=anomaly_scaler_path,
-            anomaly_model_path=anomaly_model_path,
-            db_connection_string=None
-        )
-        if result['success']:
-            _log("[INFO] ✅ Fraud v4 model loaded successfully at startup")
-        else:
-            _log(f"[WARNING] ⚠️  Fraud v4 model load failed at startup: {result.get('error')}")
-    else:
-        _log("[WARNING] ⚠️  Model files not found, skipping auto-load")
+    model_dir = os.getenv('MODEL_DIR', 'models/v6.1')
+    onnx_path = os.path.join(model_dir, "fraud_model_v6.1.onnx")
+    if not os.path.exists(os.path.join(model_dir, 'manifest.json')):
+        raise RuntimeError(f"Model manifest not found in {model_dir}: API refuses to start without verified artifacts")
+    _log(f"[INFO] Auto-loading Fraud model from {model_dir} (manifest + SHA-256 checks)...")
+    result = load_fraud_model_v4(onnx_path=onnx_path)
+    if not result['success']:
+        #строгий старт: API не принимает запросы, пока целостность артефактов не подтверждена
+        raise RuntimeError(f"Fraud model failed integrity check at startup: {result.get('error')}")
+    _log(f"[INFO] Fraud model v{_fraud_service.model_version} loaded successfully at startup "
+         f"(champion={_fraud_service.champion}, degraded={_fraud_service.degraded})")
     #автозагрузка BERT для эмбеддингов чата/RAG (семантический поиск работает сразу)
     chat_model_path = "models/Bert.onnx"
     if os.path.exists(chat_model_path):
@@ -803,33 +786,45 @@ async def internal_token_middleware(request, call_next):
     return await call_next(request)
 
 #api эндпоинты для предсказаний и работы с базой данных
+#общий маппинг результата инференса в ответ API (v6.1: policy detail, graph status, warnings)
+def _prediction_fields(result: Dict[str, Any]) -> Dict[str, Any]:
+    return dict(
+        success=True,
+        return_id=result.get('return_id'),
+        client_id=result.get('client_id'),
+        order_id=result.get('order_id'),
+        probability_fraud=result.get('probability_fraud'),
+        anomaly_score=result.get('anomaly_score'),
+        is_anomaly=result.get('is_anomaly'),
+        combined_score=result.get('combined_score'),
+        decision=result.get('decision'),
+        decision_detail=result.get('decision_detail'),
+        top_features=result.get('top_features', []),
+        model_version=result.get('model_version'),
+        feature_schema_version=result.get('feature_schema_version'),
+        policy_version=result.get('policy_version'),
+        champion=result.get('champion'),
+        member_probabilities=result.get('member_probabilities'),
+        graph_available=result.get('graph_available'),
+        degraded=result.get('degraded'),
+        warnings=result.get('warnings') or [],
+        timestamp=result.get('timestamp'),
+    )
+
 @app.post("/api/predict-fraud-payload", response_model=FraudV4PredictionResponse)
 async def api_predict_fraud_payload(request: FraudPayloadRequest):
     global _fraud_service
     if _fraud_service is None:
         return FraudV4PredictionResponse(
             success=False,
-            error='Fraud v4 model not loaded. Call /api/load-models first with fraud_model_v4_27patterns.onnx'
+            error='Fraud model not loaded. Call /api/load-models first with fraud_model_v6.1.onnx'
         )
     try:
         payload = request.model_dump()
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(_executor, predict_fraud_from_payload, payload)
         if result.get('success'):
-            return FraudV4PredictionResponse(
-                success=True,
-                return_id=result.get('return_id'),
-                client_id=result.get('client_id'),
-                order_id=result.get('order_id'),
-                probability_fraud=result.get('probability_fraud'),
-                anomaly_score=result.get('anomaly_score'),
-                is_anomaly=result.get('is_anomaly'),
-                combined_score=result.get('combined_score'),
-                decision=result.get('decision'),
-                top_features=result.get('top_features', []),
-                model_version=result.get('model_version'),
-                timestamp=result.get('timestamp')
-            )
+            return FraudV4PredictionResponse(**_prediction_fields(result))
         else:
             return FraudV4PredictionResponse(success=False, error=result.get('error'))
     except Exception as e:
@@ -984,6 +979,9 @@ async def health_check():
         "status": "healthy",
         "fraud_model_loaded": _fraud_service is not None or _fraud_session is not None,
         "fraud_v4_loaded": _fraud_service is not None,
+        "model_version": getattr(_fraud_service, 'model_version', None),
+        "champion": getattr(_fraud_service, 'champion', None),
+        "degraded": getattr(_fraud_service, 'degraded', None),
         "chat_model_loaded": _chat_session is not None,
         "qa_data_loaded": _qa_data is not None,
         "rag_ready": _rag_service is not None,
@@ -993,11 +991,11 @@ async def health_check():
 
 @app.post("/api/load-models", response_model=LoadModelResponse)
 async def api_load_model(request: LoadModelRequest):
-    #загрузка только по whitelist имён файлов внутри models/ (защита от pickle-RCE)
+    #загрузка только по whitelist имён файлов (фиксированные пути, защита от pickle-RCE)
     model_name = os.path.basename(request.model_path.replace('\\', '/'))
-    if model_name not in ALLOWED_MODEL_FILES:
-        return LoadModelResponse(success=False, error=f"Model not allowed: {model_name}. Allowed: {sorted(ALLOWED_MODEL_FILES)}")
-    safe_path = os.path.join("models", model_name)
+    if model_name not in ALLOWED_MODEL_PATHS:
+        return LoadModelResponse(success=False, error=f"Model not allowed: {model_name}. Allowed: {sorted(ALLOWED_MODEL_PATHS)}")
+    safe_path = ALLOWED_MODEL_PATHS[model_name]
     if request.model_type == "fraud":
         result = load_fraud_model(safe_path, use_v4=request.use_v4)
         return LoadModelResponse(success=result['success'], error=result.get('error'))
@@ -1018,26 +1016,13 @@ async def api_predict_fraud_v4(request: FraudV4PredictionRequest):
     if _fraud_service is None:
         return FraudV4PredictionResponse(
             success=False,
-            error='Fraud v4 model not loaded. Call /api/load-models first with fraud_model_v4_27patterns.onnx'
+            error='Fraud model not loaded. Call /api/load-models first with fraud_model_v6.1.onnx'
         )
     try:
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(_executor, predict_fraud_v4, request.return_id)
         if result.get('success'):
-            return FraudV4PredictionResponse(
-                success=True,
-                return_id=result.get('return_id'),
-                client_id=result.get('client_id'),
-                order_id=result.get('order_id'),
-                probability_fraud=result.get('probability_fraud'),
-                anomaly_score=result.get('anomaly_score'),
-                is_anomaly=result.get('is_anomaly'),
-                combined_score=result.get('combined_score'),
-                decision=result.get('decision'),
-                top_features=result.get('top_features', []),
-                model_version=result.get('model_version'),
-                timestamp=result.get('timestamp')
-            )
+            return FraudV4PredictionResponse(**_prediction_fields(result))
         else:
             return FraudV4PredictionResponse(success=False, error=result.get('error'))
     except Exception as e:

@@ -46,7 +46,7 @@ def test_extractive_answer(rag):
 def test_answers_from_docs_corpus(rag):
     ans = rag.answer('Какой порог BLOCK в политике решений?')
     assert ans['mode'] == 'extractive'
-    assert '0.1765' in ans['answer']
+    assert '0.40' in ans['answer']
     assert any(s['source'] == 'model_facts.md' for s in ans['sources'])
 
 
@@ -120,7 +120,7 @@ def test_dense_retrieval_with_fake_embeddings():
     assert res and res[0]['dense'] is not None
     assert any(d['dense'] is not None for d in res)
     ans = svc.answer('Какой порог BLOCK в политике решений?')
-    assert ans['mode'] == 'extractive' and '0.1765' in ans['answer']
+    assert ans['mode'] == 'extractive' and '0.40' in ans['answer']
 
 
 def test_set_embedding_fn_resets_cache():

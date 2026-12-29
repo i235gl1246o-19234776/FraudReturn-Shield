@@ -24,8 +24,10 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=postgres
       - DB_NAME=fraudreturn
-      # ML model path
-      - MODEL_PATH=./models/v6/fraud_model_v6.onnx
+      # ML model dir (manifest.json + artifacts)
+      - MODEL_DIR=./models/v6.1
+      # 1 = разрешить явный fallback из manifest при сбое проверки артефактов (по умолчанию fail-fast)
+      - ALLOW_EXPLICIT_FALLBACK=${ALLOW_EXPLICIT_FALLBACK:-0}
       # ML-сервис запускает entrypoint.sh, Go не должен запускать второй экземпляр
       - START_ML_SERVICE=false
       # Секреты: в проде задавать через .env / secrets, дефолты только для dev

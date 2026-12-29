@@ -1,0 +1,77 @@
+{
+  "model_version": "v6.1",
+  "feature_schema_version": "v6.1",
+  "policy_version": "v6.1",
+  "champion": "mlp",
+  "ensemble_members": [
+    "catboost",
+    "mlp",
+    "logreg"
+  ],
+  "ensemble_weights": {
+    "catboost": 0.0,
+    "mlp": 1.0,
+    "logreg": 0.0
+  },
+  "ensemble_calibrator": null,
+  "fallback": {
+    "model": "catboost",
+    "calibrator": "catboost"
+  },
+  "required": [
+    "metadata",
+    "catboost",
+    "mlp",
+    "logreg",
+    "calibrators",
+    "encoder",
+    "scaler",
+    "anomaly_model",
+    "policy"
+  ],
+  "files": {
+    "metadata": {
+      "path": "metadata_v6.1.json",
+      "sha256": "3d78d64c412169f13ef4e3e68952ea8679a1db76f297f9373efd8882aa2b1692"
+    },
+    "catboost": {
+      "path": "catboost_v6.1.cbm",
+      "sha256": "bf7616a1122d70f23855b8832e5d7e3f8f9ba9d8dfa27ff5f6c7dc119d635202"
+    },
+    "mlp": {
+      "path": "mlp_v6.1.pkl",
+      "sha256": "ae7b4ee03d39f2bb9c0028460d94a2ed0605717f0965d7c10e3f9673bb0280f0"
+    },
+    "logreg": {
+      "path": "logreg_v6.1.pkl",
+      "sha256": "8f350224d7d966a373390bffafeb62d7b89c7b42c41d2a2df69526b7beb1339f"
+    },
+    "calibrators": {
+      "path": "calibrators_v6.1.pkl",
+      "sha256": "e30269fd9dc6ff4bcd44c8f75cfc3af2b908f17850c649d8df87ff3fdb9673e1"
+    },
+    "encoder": {
+      "path": "ohe_encoder_v6.1.pkl",
+      "sha256": "5b68695bd64d84a954256e5edae48df6fb008dd407f324b0ce3a02e9a57b836b"
+    },
+    "scaler": {
+      "path": "scaler_v6.1.pkl",
+      "sha256": "c93612b9264061a2f06cae92586eeeb6113dd1fec9c78e756e21b79f187b8f3f"
+    },
+    "anomaly_model": {
+      "path": "anomaly_model_v6.1.pkl",
+      "sha256": "691cdaeb0e12b24a4b1892fa43e08b81a75e49ec29a638442c888331521d7a25"
+    },
+    "policy": {
+      "path": "policy_v6.1.json",
+      "sha256": "aa1886c4565712939eef8bc8dba0b9bb208db77893afade653324446c6100898"
+    },
+    "onnx": {
+      "path": "fraud_model_v6.1.onnx",
+      "sha256": "e918237ea61f9fbc7cd04158594ae381fbf7626f76c0038b07f8723158ab11f2"
+    }
+  },
+  "git_commit": "2ee1d41",
+  "data_hash": "e386ec86e7fa20bd",
+  "created_at": "2026-12-29T04:59:53.984308"
+}

@@ -102,9 +102,45 @@ def test_snapshot_matches_pit_after_all_events():
     clients = [(1, 'p1', t0), (2, 'p2', t0)]
     sessions = [(1, 'd1', 'ip1', t0), (2, 'd1', 'ip1', t0)]
     confirmed = [(2, t0 + timedelta(days=2))]
-    g = build_snapshot_graph([(c[0], c[1]) for c in clients],
-                             [(s[0], s[1], s[2]) for s in sessions], [2])
-    snap = g.features_for(1)
-    pit = build_point_in_time_graph(clients, sessions, confirmed,
-                                    [(301, 1, t0 + timedelta(days=3))])[301]
+    t_query = t0 + timedelta(days=3)
+    g = build_snapshot_graph(clients, sessions, [2])
+    snap = g.features_for(1, at=t_query)
+    pit = build_point_in_time_graph(clients, sessions, confirmed, [(301, 1, t_query)])[301]
     assert snap == pit
+
+
+def test_temporal_windows_and_reuse_features():
+    t0 = datetime(2026, 1, 1, 12, 0, 0)
+    clients = [(1, 'p1', t0 - timedelta(days=100)), (2, 'p2', t0 - timedelta(days=100)),
+               (3, 'p3', t0 - timedelta(days=100))]
+    sessions = [
+        (1, 'dev_1', '10.0.0.1', t0 - timedelta(days=40)),
+        (2, 'dev_1', '10.0.0.1', t0 - timedelta(days=3)),     # 3 дня назад -> 7d/30d
+        (2, 'dev_2', '10.0.0.2', t0 - timedelta(hours=2)),    # 2 часа назад -> 1h? нет, 24h да (2ч>1ч)
+        (2, 'dev_3', '10.0.0.3', t0 - timedelta(minutes=10)),  # 10 минут назад -> 1h да
+    ]
+    out = build_point_in_time_graph(clients, sessions, [], [(501, 1, t0)])[501]
+    #у клиента 1 устройство dev_1 и IP 10.0.0.1; другие клиенты на них: клиент 2 (3 дня назад)
+    assert out['shared_device_24h'] == 0      # 3 дня > 24ч
+    assert out['shared_device_7d'] == 1
+    assert out['shared_device_30d'] == 1
+    assert out['shared_ip_1h'] == 0           # клиент 1 не использовал 10.0.0.2/3
+    assert out['shared_ip_24h'] == 0
+    assert out['shared_ip_7d'] == 1
+    assert out['device_reuse_count'] == 1
+    assert out['ip_reuse_count'] == 1
+    assert abs(out['last_shared_event_days'] - 3.0) < 1e-6
+    assert out['graph_available'] == 1.0
+
+
+def test_temporal_window_ip_1h():
+    t0 = datetime(2026, 1, 1, 12, 0, 0)
+    clients = [(1, 'p1', t0 - timedelta(days=10)), (2, 'p2', t0 - timedelta(days=10))]
+    sessions = [
+        (1, 'dev_a', '10.0.0.1', t0 - timedelta(hours=5)),
+        (2, 'dev_b', '10.0.0.1', t0 - timedelta(minutes=15)),  # тот же IP, 15 минут назад
+    ]
+    out = build_point_in_time_graph(clients, sessions, [], [(601, 1, t0)])[601]
+    assert out['shared_ip_1h'] == 1
+    assert out['shared_ip_24h'] == 1
+    assert out['shared_device_24h'] == 0     # устройства разные

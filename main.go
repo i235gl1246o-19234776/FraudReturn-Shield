@@ -3142,7 +3142,7 @@ func main() {
 		log.Fatalf("Не удалось получить рабочую директорию: %v", err)
 	}
 
-	modelPath := filepath.Join(execDir, "models", "v6", "fraud_model_v6.onnx")
+	modelPath := filepath.Join(execDir, "models", "v6.1", "fraud_model_v6.1.onnx")
 	if err := loadModel(modelPath); err != nil {
 		log.Printf("⚠️ Не удалось загрузить модель: %v", err)
 		pythonModelLoaded = false

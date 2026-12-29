@@ -25,15 +25,64 @@ def test_graph_features_passed_from_agg():
 
 
 def test_policy_cost_threshold():
-    from fraudcore.policy import cost_threshold, decide, rule_veto
-    t = cost_threshold()
-    assert abs(t - 75 / 425) < 1e-9
+    from fraudcore.policy import (analytical_thresholds, thresholds, decide, rule_veto,
+                                  expected_cost, DecisionConfig, DEFAULT_CONFIG)
+    t_rev, t_blk = analytical_thresholds()
+    #REVIEW vs APPROVE: (25 + 0)/(0.8*350) = 0.0892857; BLOCK vs REVIEW: (75-25)/(75+0.2*350) = 0.3448276
+    assert abs(t_rev - 25.0 / 280.0) < 1e-9
+    assert abs(t_blk - 50.0 / 145.0) < 1e-9
+    assert thresholds() == (t_rev, t_blk)
     assert decide(0.9) == 'BLOCK'
     assert decide(0.0) == 'APPROVE'
-    assert decide(0.15) == 'REVIEW'          # полоса неопределённости
+    assert decide(0.15) == 'REVIEW'
+    assert decide(0.40) == 'BLOCK'
     assert decide(0.0, is_anomaly=True) == 'REVIEW'
     assert decide(0.0, rule_veto=True) == 'REVIEW'
+    #деградация (граф недоступен) запрещает авто-одобрение
+    assert decide(0.0, graph_available=False) == 'REVIEW'
+    assert decide(0.9, graph_available=False) == 'BLOCK'
     assert rule_veto({'chargeback_history_90d': 1, 'account_age_days': 5}) is True
+    #expected_cost монотонны и согласованы с решением
+    cfg = DEFAULT_CONFIG
+    assert expected_cost(0.0, 'APPROVE', cfg) == 0.0
+    assert expected_cost(1.0, 'BLOCK', cfg) == 0.0
+    assert abs(expected_cost(0.5, 'REVIEW', cfg) - (25 + 0.5 * 0.2 * 350)) < 1e-9
+    #пороги — точки безразличия
+    p = t_blk
+    assert abs(expected_cost(p, 'BLOCK', cfg) - expected_cost(p, 'REVIEW', cfg)) < 1e-9
+    p = t_rev
+    assert abs(expected_cost(p, 'REVIEW', cfg) - expected_cost(p, 'APPROVE', cfg)) < 1e-9
+
+
+def test_policy_tune_and_report_consistency():
+    from fraudcore.policy import (tune_thresholds, with_thresholds, policy_report, decide,
+                                  DEFAULT_CONFIG, base_action, config_to_dict, config_from_dict)
+    import numpy as np
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 2, 200)
+    p = np.clip(0.8 * y + rng.normal(0, 0.2, 200), 0.001, 0.999)
+    t_rev, t_blk, cost = tune_thresholds(y, p, DEFAULT_CONFIG, grid_size=20)
+    assert 0 <= t_rev <= t_blk <= 1
+    cfg = with_thresholds(DEFAULT_CONFIG, t_rev, t_blk)
+    rep = policy_report(y, p, cfg)
+    #evaluator использует ту же decide: ручной пересчёт числа действий совпадает
+    actions = [decide(float(x), cfg=cfg) for x in p]
+    assert rep['counts']['APPROVE'] == actions.count('APPROVE')
+    assert rep['counts']['REVIEW'] == actions.count('REVIEW')
+    assert rep['counts']['BLOCK'] == actions.count('BLOCK')
+    assert rep['n'] == 200
+    assert rep['expected_cost_per_case'] > 0
+    #roundtrip конфига
+    cfg2 = config_from_dict(config_to_dict(cfg))
+    assert cfg2 == cfg
+
+
+def test_expected_cost_policy_optimal_choice():
+    """При калиброванной вероятности cost-оптимальное действие совпадает с decide()."""
+    from fraudcore.policy import expected_cost, decide, DEFAULT_CONFIG
+    for p in [0.01, 0.05, 0.08, 0.1, 0.2, 0.3, 0.35, 0.5, 0.8, 0.99]:
+        best = min(('APPROVE', 'REVIEW', 'BLOCK'), key=lambda a: expected_cost(p, a, DEFAULT_CONFIG))
+        assert decide(p) == best, (p, decide(p), best)
 
 
 def test_velocity_from_events_not_labels():

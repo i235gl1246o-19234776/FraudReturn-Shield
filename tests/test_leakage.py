@@ -118,8 +118,8 @@ def test_graph_strictly_before_and_no_future():
     returns = [(500, 1, T), (501, 1, T + timedelta(hours=3))]
 
     out = build_point_in_time_graph(clients, sessions, confirmed + confirmed_future, returns)
-    #в момент T клиент 2 и его сессия/метка ещё не видны (строго до T)
-    assert out[500] == GRAPH_DEFAULTS
+    #в момент T клиент 2 и его сессия/метка ещё не видны (строго до T); граф при этом доступен
+    assert out[500] == {**GRAPH_DEFAULTS, 'graph_available': 1.0}
     #через 3 часа — видны и связность, и подтверждённый фрод (метка в T уже в прошлом)
     later = out[501]
     assert later['graph_component_size'] == 2

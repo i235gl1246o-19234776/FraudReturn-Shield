@@ -111,7 +111,7 @@ ENV PORT=:8083 \
     DB_USER=postgres \
     DB_PASSWORD=postgres \
     DB_NAME=fraudreturn \
-    MODEL_PATH=./models/v6/fraud_model_v6.onnx \
+    MODEL_DIR=./models/v6.1 \
     PYTHONPATH=/app \
     START_ML_SERVICE=false
 

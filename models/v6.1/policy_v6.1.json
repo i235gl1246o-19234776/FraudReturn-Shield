@@ -1,0 +1,25 @@
+{
+  "policy_version": "v6.1",
+  "config": {
+    "fp_cost": 75.0,
+    "fn_cost": 350.0,
+    "review_cost": 25.0,
+    "review_catch_rate": 0.8,
+    "review_friction": 0.0,
+    "block_threshold": 0.4,
+    "review_threshold": 0.1
+  },
+  "thresholds": {
+    "review": 0.1,
+    "block": 0.4
+  },
+  "costs": {
+    "fp_cost": 75.0,
+    "fn_cost": 350.0,
+    "review_cost": 25.0,
+    "review_catch_rate": 0.8,
+    "review_friction": 0.0
+  },
+  "tuned_on": "policy_validation_oof_block_B4",
+  "expected_cost_function": "APPROVE=p*FN; BLOCK=(1-p)*FP; REVIEW=RC+(1-p)*F + p*(1-catch)*FN"
+}
